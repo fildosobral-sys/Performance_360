@@ -1,79 +1,34 @@
 # Performance Individual 360
 
-Sistema mobile-first para avaliacao individual de colaboradores, com checklist por ocorrencia, historico auditavel, dashboard, relatorios executivos, PDI e geracao de arte profissional para compartilhamento.
+Aplicativo de avaliação individual com checklist de ocorrências, histórico, relatório individual, PDI e arte para compartilhamento. O piloto começa pela **Loja 28**.
 
-## Acesso
+## Rodar localmente
 
-Publique os arquivos no GitHub Pages e acesse pelo navegador ou pelo atalho instalado como aplicativo.
+Com Python 3 instalado, execute o comando na raiz do repositório.
 
-O modelo de sincronizacao por rede local/Wi-Fi foi removido. Para centralizar dados entre computador e celular, use o modelo de planilha na nuvem descrito em `COMO_USAR_PLANILHA_NUVEM.txt`.
+```sh
+python -m http.server 8080 --bind 127.0.0.1
+```
 
-## Instalar como aplicativo
+Abra [http://localhost:8080](http://localhost:8080). Em uma base nova, a filial inicial é **Loja 28**. O seletor **Filial** no cabeçalho permite abrir, cadastrar e renomear filiais. Cada filial tem sua própria equipe, avaliações e evidências.
 
-A plataforma esta preparada como PWA:
+## Armazenamento e backup
 
-- `manifest.json`: nome, icones, tema e modo standalone.
-- `service-worker.js`: cache basico para abertura mais rapida e suporte offline inicial.
-- `icons/`: icones do app.
-- `assets/`: logos usadas nos relatorios e artes.
+- Os dados ficam no `localStorage` do navegador, separados por perfil e origem (protocolo, endereço e porta). Use sempre o mesmo endereço. Uma aba anônima, outro navegador ou outro aparelho tem sua própria base. Limpar os dados do site pode apagar os registros.
+- A sincronização com o Google Sheets está desativada. Para transferir a base, use **Exportar backup** no menu ou **Backup JSON** em **Configurações**. O arquivo inclui todas as filiais, colaboradores, avaliações e evidências. Guarde-o em um local de acesso restrito.
+- Em **Importar backup**, confira as quantidades no diálogo antes de confirmar. A restauração substitui toda a base local do navegador. Exporte a base de destino antes de substituir se precisar conservar os registros dela. Backups antigos de uma única base são abertos como **Filial atual** e podem ser renomeados.
+- As evidências ficam gravadas quando a avaliação é salva. O limite para novos arquivos é de **512 KB por arquivo** e **1 MB** em anexos novos na mesma operação de salvar uma ocorrência. A capacidade total depende do navegador. Se uma gravação exceder a capacidade, os registros anteriores são preservados e o app avisa. Para ajustar os anexos de uma avaliação aberta, reabra a ocorrência, ajuste as evidências e tente salvar a avaliação novamente.
+- O app mantém os arquivos da interface em cache via service worker. Os registros continuam no armazenamento local do navegador mesmo se o app for usado por um atalho na tela inicial.
 
-No celular, abra o site no Chrome e use:
+## Roteiro de homologação
 
-`Menu > Adicionar a tela inicial`
+Use nomes fictícios e uma imagem de teste pequena. Repita o fluxo no desktop e no celular.
 
-Quando o navegador permitir, o proprio sistema tambem pode exibir o botao `Instalar app`.
+1. Selecione **Loja 28**. Abra **Equipe** e use **Novo colaborador** para cadastrar um nome fictício.
+2. Em **Avaliar**, preencha **Pontos fortes**, **Pontos a desenvolver** e **Próximo passo**. Preencha **Responsável** e **Prazo** para conferir o PDI. Abra uma categoria do checklist, registre uma ocorrência e anexe uma imagem abaixo de 512 KB. Salve a ocorrência e depois **Salvar avaliação**.
+3. Feche e reabra o app no mesmo navegador e endereço. Em **Histórico** (ou **Linha do tempo** no desktop), abra o relatório da avaliação que acabou de salvar. Confira a filial, o nome, o feedback, o PDI e a evidência. Use **Baixar PDF** e escolha **Salvar como PDF** na impressão do navegador.
+4. Crie uma segunda filial e uma avaliação para outro nome fictício. Alterne entre as filiais com o histórico e o relatório abertos e confira se cada tela exibe apenas os registros da filial selecionada. Em uma filial vazia, confira que o relatório anterior sai de tela.
+5. Exporte o backup. Abra a mesma versão em outro navegador com um perfil de teste e importe o arquivo. Feche e reabra a página. Confira as duas filiais, os nomes, as avaliações e abra uma evidência de cada filial.
+6. Tente anexar um arquivo de teste maior que 512 KB. Confira o aviso e verifique se um anexo salvo anteriormente ainda aparece.
 
-## Arquivos para publicar no GitHub Pages
-
-Suba estes arquivos e pastas na raiz do repositorio:
-
-- `index.html`
-- `styles.css`
-- `app.js`
-- `manifest.json`
-- `service-worker.js`
-- `logo-zenir.png`
-- `logo-foco.png`
-- `icon-512.png`
-- `icone-192.png`
-- `maskable-512.png`
-
-Arquivos opcionais para configuracao da nuvem:
-
-- `GOOGLE_SHEETS_BACKEND.gs`
-- `COMO_USAR_PLANILHA_NUVEM.txt`
-
-## Recursos principais
-
-- Cadastro de colaboradores com foto, cargo, setor e status ativo/inativo.
-- Categorias e criterios editaveis pelo administrador.
-- Pontuacao automatica redistribuida entre criterios ativos.
-- Checklist em acordeao com desconto automatico na nota.
-- Observacao, quantidade encontrada, gravidade e evidencias por ocorrencia.
-- Upload de foto, video e audio.
-- Contestacao, status da ocorrencia e acao corretiva.
-- Linha do tempo por colaborador.
-- Dashboard com rankings, evolucao, ocorrencias e indicadores por setor/categoria.
-- Relatorios parcial semanal, quinzenal, fechamento mensal, comparativo e PDI.
-- Arte profissional com foto, nota, classificacao, pontos fortes e ocorrencias.
-- Download da imagem, download em PDF e envio via WhatsApp.
-- Backup e importacao JSON.
-- Interface mobile com barra inferior fixa estilo aplicativo.
-
-## Armazenamento
-
-Os dados ficam no `localStorage` do navegador utilizado.
-
-Para trocar de aparelho ou preservar os registros, use o botao `Backup JSON` e depois `Importar backup`.
-
-## Planilha na nuvem
-
-Para usar uma base central entre computador e celular, foi criado um backend no Google Sheets com o arquivo `GOOGLE_SHEETS_BACKEND.gs`.
-
-O passo a passo esta em `COMO_USAR_PLANILHA_NUVEM.txt`.
-
-A URL do Web App ja esta configurada no `app.js`.
-
-## Observacao
-
-Por usar `localStorage`, os dados nao ficam em servidor central. Se o navegador limpar dados do site, os registros podem ser perdidos sem backup.
+Para teste em um celular físico na mesma rede, use `python -m http.server 8080 --bind 0.0.0.0` e abra `http://<IP-do-computador>:8080` no celular, com o acesso à porta 8080 liberado na rede de teste. Use dados fictícios nesse teste. O endereço serve a interface aos dois dispositivos, e cada navegador continua com sua própria base.

@@ -17,8 +17,8 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Performance Individual 360</title>
-    <link rel="stylesheet" href="styles.css?v=20260708-v29">
-<script src="app.js?v=20260714-v54-fast-image-smooth-menu" defer></script>
+    <link rel="stylesheet" href="styles.css?v=piloto-loja-28">
+<script src="app.js?v=piloto-loja-28" defer></script>
 </head>
 <body>
   <header class="topbar no-print">
@@ -33,6 +33,7 @@
         <button id="installAppButton" type="button" hidden>Instalar app</button>
         <button id="quickShareButton" type="button">Compartilhar plataforma</button>
         <button id="checkUpdateButton" type="button">Verificar atualização</button>
+        <p class="menu-storage-note">Dados locais neste navegador.</p>
         <button id="menuExportBackupButton" type="button">Exportar backup</button>
         <button id="menuImportBackupButton" type="button">Importar backup</button>
         <button id="menuClearPlatformButton" type="button" class="danger-menu">Limpar plataforma</button>
@@ -129,14 +130,22 @@
           </div>
           <div id="selectedEmployeeCard" class="selected-person"></div>
         </section>
+        <section class="panel evaluation-feedback">
+          <h3>Feedback da avaliação</h3>
+          <div class="field-grid">
+            <label>Pontos fortes<textarea id="evalPositive" placeholder="O que vale reconhecer e manter?"></textarea></label>
+            <label>Pontos a desenvolver<textarea id="evalGeneralNote" placeholder="O que precisa melhorar?"></textarea></label>
+          </div>
+          <label>Próximo passo<textarea id="evalNextStep" placeholder="Qual ação foi combinada?"></textarea></label>
+          <div class="field-grid">
+            <label>Responsável (opcional)<input id="evalNextStepOwner"></label>
+            <label>Prazo (opcional)<input id="evalNextStepDue" type="date"></label>
+          </div>
+        </section>
         <section class="checklist-shell" id="checklist"></section>
         <section class="panel">
-          <h3>Feedback e contestacao</h3>
-          <div class="field-grid">
-            <label>Pontos positivos<textarea id="evalPositive" placeholder="Reconhecimentos, avancos e comportamentos positivos"></textarea></label>
-            <label>Observacao geral do gestor<textarea id="evalGeneralNote" placeholder="Resumo objetivo da avaliacao"></textarea></label>
-            <label>Justificativa do colaborador<textarea id="evalJustification" placeholder="Contestacao ou justificativa do colaborador"></textarea></label>
-          </div>
+          <h3>Contestação</h3>
+          <label>Justificativa do colaborador<textarea id="evalJustification"></textarea></label>
         </section>
         <div class="sticky-actions no-print">
           <button class="button secondary" id="clearEvalButton" type="button">Limpar</button>
@@ -150,6 +159,7 @@
           <div>
             <span class="eyebrow">Auditoria</span>
             <h2>Linha do tempo</h2>
+            <p class="helper-text">Filial · <strong id="historyBranch"></strong></p>
           </div>
           <select id="historyEmployee"></select>
         </div>
@@ -161,6 +171,7 @@
           <div>
             <span class="eyebrow">Saidas</span>
             <h2>Relatórios e imagens</h2>
+            <p class="helper-text">Filial · <strong id="reportBranch"></strong></p>
           </div>
           <select id="reportEvaluation"></select>
         </div>
@@ -171,13 +182,15 @@
           <button class="button secondary" id="compareReportButton" type="button">Comparativo</button>
           <button class="button secondary" id="pdiReportButton" type="button">PDI</button>
         </div>
+        <div class="report-actions no-print">
+          <button class="button primary" id="downloadPdfButton" type="button">Baixar PDF</button>
+        </div>
         <section class="panel report-output" id="reportOutput"></section>
         <section class="panel">
           <h3>Arte profissional</h3>
           <canvas id="shareCanvas" width="3840" height="2160"></canvas>
           <div class="report-actions no-print">
             <button class="button primary" id="downloadImageButton" type="button">Baixar imagem</button>
-            <button class="button secondary" id="downloadPdfButton" type="button">Baixar PDF</button>
             <button class="button secondary" id="whatsappButton" type="button">Enviar WhatsApp</button>
           </div>
         </section>
@@ -205,7 +218,9 @@
           <div id="criteriaAdmin"></div>
         </section>
         <section class="panel">
-          <h3>Permissoes e dados</h3>
+          <h3>Armazenamento e backup</h3>
+          <p>Filiais, colaboradores, avaliações e evidências ficam no armazenamento local deste navegador. A base é independente em cada navegador, perfil e endereço do site. A sincronização com o Google Sheets está desativada.</p>
+          <p>Exporte o backup para guardar uma cópia fora do navegador. A importação substitui a base local inteira.</p>
           <div class="report-actions">
             <label class="button secondary file-button">Importar backup<input id="importBackupInput" type="file" accept=".json"></label>
             <button class="button danger" id="resetDataButton" type="button">Apagar dados</button>
@@ -252,6 +267,8 @@
         <label>Video<input id="evidenceVideo" type="file" accept="video/*"></label>
         <label>Audio<input id="evidenceAudio" type="file" accept="audio/*"></label>
       </div>
+      <p class="helper-text">Até 512 KB por arquivo e 1 MB em novos anexos por operação. As evidências são gravadas ao salvar a avaliação.</p>
+      <ul class="saved-evidence" id="savedEvidenceList" aria-label="Evidências anexadas"></ul>
       <div class="actions">
         <button class="button secondary" value="cancel" type="button" id="cancelNoteButton">Cancelar</button>
         <button class="button primary" value="default" type="submit">Salvar</button>

@@ -1,5 +1,5 @@
-const CACHE_NAME = 'p360-v54-fast-image-smooth-menu';
-const APP_SHELL = ['./','./index.html','./styles.css','./app.js','./manifest.json','./icone-192.png'];
+const CACHE_NAME = 'p360-piloto-loja-28';
+const APP_SHELL = ['./','./index.html','./styles.css?v=piloto-loja-28','./app.js?v=piloto-loja-28','./manifest.json','./icone-192.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL).catch(()=>null)));
@@ -7,7 +7,7 @@ self.addEventListener('install', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))))
+    caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('p360-') && key !== CACHE_NAME).map(key => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });

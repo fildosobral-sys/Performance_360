@@ -1,6 +1,9 @@
 ﻿"use strict";
 
 const STORAGE_KEY = "fsPerformanceIndividual360_v1";
+const LEGACY_BRANCH_KEY = `${STORAGE_KEY}_branches_v50`;
+const MAX_ATTACHMENT_BYTES = 512 * 1024;
+const MAX_OCCURRENCE_UPLOAD_BYTES = 1024 * 1024;
 const $ = id => document.getElementById(id);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const uid = prefix => `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
@@ -365,21 +368,106 @@ const defaults = {
   evaluations:[]
 };
 
+let savedStateText;
+let savedLegacyBranches;
+let committedState;
+let unreadableState = false;
 let state = loadState();
 let currentEval = emptyEvaluation();
 let editingNoteKey = "";
+let pendingEvidenceRemovals = new Set();
+
+function createBranch(name, data = {employees:[], evaluations:[]}){
+  return {id:uid("filial"), name, data};
+}
+
+function selectBranchInState(next, store, activeId){
+  const branch = store.branches.find(item => item.id === activeId);
+  return {
+    ...next,
+    ...branch.data,
+    activeBranchId:branch.id,
+    activeBranchName:branch.name,
+    branchStore:{...store, activeId:branch.id}
+  };
+}
+
+function withBranchStore(data, store, fallbackName){
+  if(!store){
+    const name = typeof data.activeBranchName === "string" && data.activeBranchName.trim();
+    const branch = createBranch(name || fallbackName, {employees:data.employees, evaluations:data.evaluations});
+    store = {activeId:branch.id, branches:[branch]};
+  }
+  const activeId = store.branches.some(branch => branch.id === store.activeId) ? store.activeId : store.branches[0].id;
+  return selectBranchInState(data, store, activeId);
+}
+
+function parseSavedJson(value){
+  try{ return JSON.parse(value); }
+  catch{ return null; }
+}
 
 function loadState(){
   try{
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    const loaded = saved ? {...defaults, ...saved, settings:{...defaults.settings, ...(saved.settings || {})}} : structuredClone(defaults);
-    migrateCoreCategories(loaded);
-    return loaded;
-  }catch{
-    const fresh = structuredClone(defaults);
-    migrateCoreCategories(fresh);
-    return fresh;
+    savedStateText = localStorage.getItem(STORAGE_KEY);
+    savedLegacyBranches = localStorage.getItem(LEGACY_BRANCH_KEY);
+  }catch(error){
+    console.error(error);
   }
+  const saved = parseSavedJson(savedStateText);
+  unreadableState = savedStateText !== null && savedStateText !== undefined &&
+    (!Array.isArray(saved?.employees) || !Array.isArray(saved?.evaluations));
+  const embedded = saved?.branchStore?.branches?.length ? saved.branchStore : null;
+  const legacy = parseSavedJson(savedLegacyBranches);
+  const store = legacy?.branches?.length && (!embedded || (legacy.updatedAt || "") > (embedded.updatedAt || "")) ? legacy : embedded;
+  const base = {...structuredClone(defaults), ...(unreadableState ? null : saved), settings:{...defaults.settings, ...saved?.settings}};
+  if(!Array.isArray(base.categories)) base.categories = structuredClone(defaults.categories);
+  migrateCoreCategories(base);
+  const loaded = withBranchStore(base, store, saved ? "Filial atual" : "Loja 28");
+  committedState = JSON.stringify(loaded);
+  return loaded;
+}
+
+function persistState(next, {replaceUnreadable = false} = {}){
+  if(unreadableState && !replaceUnreadable){
+    alert("A base local existente não pôde ser lida. Restaure um backup antes de gravar novos dados neste navegador.");
+    return false;
+  }
+  try{
+    if(localStorage.getItem(STORAGE_KEY) !== savedStateText ||
+        localStorage.getItem(LEGACY_BRANCH_KEY) !== savedLegacyBranches){
+      alert("Outra aba alterou os dados locais. Exporte o backup desta aba se precisar guardar sua cópia e recarregue a página antes de continuar.");
+      return false;
+    }
+    const branchStore = next.branchStore;
+    const data = {employees:next.employees, evaluations:next.evaluations};
+    const store = {
+      ...branchStore,
+      updatedAt:new Date().toISOString(),
+      branches:branchStore.branches.map(branch => branch.id === branchStore.activeId ? {...branch, data} : branch)
+    };
+    const committed = {...next, branchStore:store};
+    const encoded = JSON.stringify(committed);
+    localStorage.setItem(STORAGE_KEY, encoded);
+    savedStateText = committedState = encoded;
+    unreadableState = false;
+    state = committed;
+  }catch(error){
+    console.error(error);
+    const full = error.name === "QuotaExceededError" || error.name === "NS_ERROR_DOM_QUOTA_REACHED";
+    alert(full
+      ? "Armazenamento local cheio. A alteração não foi salva e os dados anteriores foram preservados. Exporte um backup e reduza o tamanho ou a quantidade de anexos antes de tentar de novo."
+      : "Não foi possível gravar neste navegador. A alteração não foi salva. Verifique se o armazenamento do site está habilitado.");
+    return false;
+  }
+  // A chave antiga só fica dispensável depois de gravar a base completa.
+  if(savedLegacyBranches !== null){
+    try{
+      localStorage.removeItem(LEGACY_BRANCH_KEY);
+      savedLegacyBranches = null;
+    }catch(error){ console.warn(error); }
+  }
+  return true;
 }
 
 function migrateCoreCategories(targetState){
@@ -447,29 +535,24 @@ function syncCurrentEvaluationWeights(){
 
 function saveState(){
   rebalanceCriteriaPoints();
-  sanitizeState();
   syncCurrentEvaluationWeights();
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  if(!persistState(state)){
+    state = JSON.parse(committedState);
+    return false;
+  }
   $("brandName").textContent = state.settings.company || "Empresa";
+  return true;
 }
 
 function emptyEvaluation(){
-  return {id:"",editing:false,employeeId:"",manager:"Gestor",date:todayISO(),month:monthISO(),occurrences:{},positive:"",generalNote:"",justification:""};
+  return {
+    id:"",editing:false,employeeId:"",manager:"Gestor",date:todayISO(),month:monthISO(),
+    occurrences:{},positive:"",generalNote:"",nextStep:"",nextStepOwner:"",nextStepDue:"",justification:""
+  };
 }
 
 function employeeById(id){
   return state.employees.find(employee => employee.id === id);
-}
-
-function sanitizeState(){
-  const employeeIds = new Set((state.employees || []).map(employee => employee.id));
-  const before = (state.evaluations || []).length;
-  state.evaluations = (state.evaluations || []).filter(item => employeeIds.has(item.employeeId));
-  if(currentEval?.employeeId && !employeeIds.has(currentEval.employeeId)){
-    currentEval = emptyEvaluation();
-    if($("evalEmployee")) $("evalEmployee").value = "";
-  }
-  return before !== state.evaluations.length;
 }
 
 function latestByEmployee(){
@@ -831,13 +914,29 @@ function setView(view){
 function fileToDataUrl(file){
   return new Promise((resolve, reject) => {
     if(!file) return resolve("");
+    if(file.size > MAX_ATTACHMENT_BYTES){
+      return reject(new Error(`"${file.name}" ultrapassa o limite de 512 KB por arquivo. Escolha um arquivo menor.`));
+    }
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
+    reader.onerror = () => reject(new Error(`Não foi possível ler "${file.name}". Selecione o arquivo novamente.`));
     reader.readAsDataURL(file);
   });
 }
 
+async function previewEmployeePhoto(input){
+  const file = input.files[0];
+  if(!file) return;
+  try{
+    const src = await fileToDataUrl(file);
+    if(input.files[0] === file) $("employeePhotoPreview").src = src;
+  }catch(error){
+    if(input.files[0] !== file) return;
+    input.value = "";
+    $("employeePhotoPreview").src = employeeById($("employeeId").value)?.photo || defaultPhoto;
+    alert(error.message);
+  }
+}
 
 function normalizeEvidenceList(value){
   if(!value) return [];
@@ -881,7 +980,7 @@ function renderEmployees(){
     return `
     <article class="employee-card app-person-card">
       <header>
-        <img class="employee-photo" src="${employee.photo || defaultPhoto}" alt="">
+        <img class="employee-photo" src="${esc(employee.photo || defaultPhoto)}" alt="">
         <div><h3>${esc(employee.name)}</h3><p>${esc(employee.role)}</p><p>${esc(employee.sector)}</p></div>
         <strong class="employee-score">${score}</strong>
       </header>
@@ -892,8 +991,9 @@ function renderEmployees(){
         <button class="button danger" data-delete-employee="${employee.id}" type="button">Excluir</button>
       </div>
     </article>`}).join("") || `<div class="empty empty-action"><strong>Nenhum colaborador cadastrado.</strong><span>Cadastre o primeiro colaborador para liberar avaliacoes, historico e relatorios.</span><button class="button primary" data-view="employees" type="button">Cadastrar colaborador</button></div>`;
-  if(!$("evalEmployee").value && state.employees.find(e => e.active)) currentEval.employeeId = state.employees.find(e => e.active).id;
-  $("evalEmployee").value = currentEval.employeeId;
+  const select = $("evalEmployee");
+  if([...select.options].some(option => option.value === currentEval.employeeId)) select.value = currentEval.employeeId;
+  currentEval.employeeId = select.value;
   renderSelectedEmployee();
 }
 
@@ -912,18 +1012,33 @@ async function saveEmployee(event){
   event.preventDefault();
   const id = $("employeeId").value || uid("emp");
   const existing = employeeById(id);
-  const uploaded = await fileToDataUrl($("employeePhoto").files[0]);
+  const branchId = state.activeBranchId;
+  const input = $("employeePhoto");
+  const file = input.files[0];
+  const button = event.currentTarget.querySelector("button[type=submit]");
+  if(button.disabled) return;
   const employee = {
     id,
     name:$("employeeName").value.trim(),
     role:$("employeeRole").value.trim(),
     sector:$("employeeSector").value.trim(),
     active:$("employeeActive").value === "true",
-    photo:uploaded || existing?.photo || defaultPhoto
+    photo:existing?.photo || defaultPhoto
   };
   if(!employee.name || !employee.role || !employee.sector) return alert("Preencha nome, cargo e setor.");
+  button.disabled = true;
+  try{
+    const uploaded = await fileToDataUrl(file);
+    if(state.activeBranchId !== branchId || input.files[0] !== file || $("employeeForm").hidden) return;
+    if(uploaded) employee.photo = uploaded;
+  }catch(error){
+    alert(error.message);
+    return;
+  }finally{
+    button.disabled = false;
+  }
   state.employees = existing ? state.employees.map(item => item.id === id ? employee : item) : [...state.employees, employee];
-  saveState();
+  if(!saveState()) return;
   clearEmployeeForm();
   $("employeeForm").hidden = true;
   renderAll();
@@ -932,7 +1047,7 @@ async function saveEmployee(event){
 function renderSelectedEmployee(){
   const employee = employeeById(currentEval.employeeId || $("evalEmployee").value);
   $("selectedEmployeeCard").innerHTML = employee ? `
-    <img src="${employee.photo || defaultPhoto}" alt="">
+    <img src="${esc(employee.photo || defaultPhoto)}" alt="">
     <div><h3>${esc(employee.name)}</h3><p>${esc(employee.role)} - ${esc(employee.sector)}</p></div>` : `<div class="empty empty-action"><strong>Nenhum colaborador ativo selecionado.</strong><span>Cadastre ou ative um colaborador para iniciar a avaliacao.</span><button class="button primary" data-view="employees" type="button">Ir para equipe</button></div>`;
 }
 
@@ -976,8 +1091,9 @@ function criterionRow(category, criteria){
   const key = criteria.id;
   const occurrence = currentEval.occurrences[key] || {};
   const severity = quantitySeverity(occurrence.quantity);
-  const hasNote = Boolean(occurrence.note || occurrence.evidence?.length || occurrence.quantity || occurrence.correctiveAction);
-  const evidenceTypes = [...new Set((occurrence.evidence || []).map(item => item.type))];
+  const evidence = normalizeEvidenceList(occurrence.evidence);
+  const hasNote = Boolean(occurrence.note || evidence.length || occurrence.quantity || occurrence.correctiveAction);
+  const evidenceTypes = [...new Set(evidence.map(item => item.type))];
   return `<div class="criterion-row" data-criterion="${criteria.id}">
     <input type="checkbox" ${occurrence.checked ? "checked" : ""} data-check="${criteria.id}" aria-label="${esc(criteria.name)}">
     <div class="criterion-name"><strong>${esc(criteria.name)}</strong></div>
@@ -1038,20 +1154,51 @@ function refreshScore(){
   document.documentElement.style.setProperty("--eval-progress", `${Math.min(100, Math.round((checked / total) * 100))}%`);
 }
 
+function evidenceUrl(item){
+  const url = item?.data;
+  return typeof url === "string" && /^data:(?:(?:image|video|audio)\/[\w.+-]+|application\/octet-stream);base64,[a-z0-9+/=]+$/i.test(url) ? url : "";
+}
+
+function renderNoteEvidence(occurrence){
+  const evidence = normalizeEvidenceList(occurrence.evidence);
+  $("savedEvidenceList").innerHTML = evidence.map((item, index) => {
+    if(pendingEvidenceRemovals.has(index)) return "";
+    const url = evidenceUrl(item);
+    const name = item.name || item.type || "Evidência";
+    return `<li>${url ? `<a href="${url}" download="${esc(name)}">${esc(name)}</a>` : esc(name)}
+      <button class="button secondary" type="button" data-remove-evidence="${index}" aria-label="Remover ${esc(name)}">Remover</button></li>`;
+  }).join("");
+}
+
 async function saveNote(event){
   event.preventDefault();
   const occurrence = currentEval.occurrences[editingNoteKey];
-  if(!occurrence) return $("noteDialog").close();
-  const uploaded = [];
-  const photoFiles = Array.from($("evidencePhoto")?.files || []);
-  for(const file of photoFiles){
-    uploaded.push({id:uid("ev"),type:"Foto",name:file.name || "foto",data:await fileToDataUrl(file),createdAt:new Date().toISOString()});
+  const dialog = $("noteDialog");
+  if(!occurrence) return dialog.close();
+  const button = event.currentTarget.querySelector("button[type=submit]");
+  if(button.disabled) return;
+  const files = [
+    ...Array.from($("evidencePhoto").files, file => ({file, type:"Foto"})),
+    {file:$("evidenceVideo").files[0], type:"Vídeo"},
+    {file:$("evidenceAudio").files[0], type:"Áudio"}
+  ].filter(item => item.file);
+  if(files.reduce((total, item) => total + item.file.size, 0) > MAX_OCCURRENCE_UPLOAD_BYTES){
+    alert("Os novos anexos desta operação somam mais de 1 MB. Escolha menos arquivos ou reduza o tamanho.");
+    return;
   }
-  const mediaFiles = [$("evidenceVideo")?.files?.[0], $("evidenceAudio")?.files?.[0]];
-  const mediaLabels = ["Video","Audio"];
-  for(let i=0;i<mediaFiles.length;i++){
-    if(mediaFiles[i]) uploaded.push({id:uid("ev"),type:mediaLabels[i],name:mediaFiles[i].name || mediaLabels[i],data:await fileToDataUrl(mediaFiles[i]),createdAt:new Date().toISOString()});
+  let uploaded;
+  button.disabled = true;
+  try{
+    uploaded = await Promise.all(files.map(async ({file, type}) => ({
+      id:uid("ev"), type, name:file.name || type, data:await fileToDataUrl(file), createdAt:new Date().toISOString()
+    })));
+  }catch(error){
+    alert(error.message);
+    return;
+  }finally{
+    button.disabled = false;
   }
+  if(!dialog.open || currentEval.occurrences[editingNoteKey] !== occurrence) return;
   occurrence.note = upperText($("noteText").value);
   occurrence.quantity = Math.max(0, Math.floor(Number($("occurrenceQuantity").value || 0)));
   occurrence.severity = quantitySeverity(occurrence.quantity).short;
@@ -1060,13 +1207,9 @@ async function saveNote(event){
   occurrence.correctiveAction = selectedAction === "Outro" ? upperText($("correctiveOther").value) : upperText(selectedAction);
   occurrence.updatedAt = new Date().toISOString();
   occurrence.manager = $("evalManager").value || "Gestor";
-  const beforeEvidence = normalizeEvidenceList(occurrence.evidence);
-  const mergedEvidence = [...beforeEvidence];
-  for(const ev of uploaded){
-    // Acumula evidÃƒÂªncias no mesmo critÃƒÂ©rio. NÃƒÂ£o substitui fotos anteriores.
-    mergedEvidence.push(ev);
-  }
-  occurrence.evidence = mergedEvidence;
+  const evidence = normalizeEvidenceList(occurrence.evidence);
+  occurrence.evidence = [...evidence.filter((_, index) => !pendingEvidenceRemovals.has(index)), ...uploaded];
+  occurrence.audit = occurrence.audit || [];
   occurrence.audit.push({
     at:new Date().toISOString(),
     manager:$("evalManager").value,
@@ -1075,11 +1218,21 @@ async function saveNote(event){
     quantity:occurrence.quantity,
     severity:occurrence.severity,
     status:occurrence.status,
-    correctiveAction:occurrence.correctiveAction
+    correctiveAction:occurrence.correctiveAction,
+    ...(pendingEvidenceRemovals.size ? {removedEvidence:evidence.filter((_, index) => pendingEvidenceRemovals.has(index)).map(item => item.name)} : {})
   });
   $("noteDialog").close();
   if(uploaded.length) notify(`${uploaded.length} evidÃƒÂªncia(s) adicionada(s). Total neste critÃƒÂ©rio: ${occurrence.evidence.length}.`);
   renderChecklist();
+}
+
+function fillFeedbackFields(){
+  $("evalPositive").value = currentEval.positive;
+  $("evalGeneralNote").value = currentEval.generalNote;
+  $("evalNextStep").value = currentEval.nextStep;
+  $("evalNextStepOwner").value = currentEval.nextStepOwner;
+  $("evalNextStepDue").value = currentEval.nextStepDue;
+  $("evalJustification").value = currentEval.justification;
 }
 
 function collectEvaluation(){
@@ -1089,6 +1242,9 @@ function collectEvaluation(){
   currentEval.month = $("evalMonth").value;
   currentEval.positive = upperText($("evalPositive").value);
   currentEval.generalNote = upperText($("evalGeneralNote").value);
+  currentEval.nextStep = $("evalNextStep").value.trim();
+  currentEval.nextStepOwner = $("evalNextStepOwner").value.trim();
+  currentEval.nextStepDue = $("evalNextStepDue").value;
   currentEval.justification = upperText($("evalJustification").value);
   const employee = employeeById(currentEval.employeeId);
   return {
@@ -1102,8 +1258,11 @@ function collectEvaluation(){
     month:currentEval.month,
     positive:currentEval.positive,
     generalNote:currentEval.generalNote,
+    nextStep:currentEval.nextStep,
+    nextStepOwner:currentEval.nextStepOwner,
+    nextStepDue:currentEval.nextStepDue,
     justification:currentEval.justification,
-    occurrences:currentEval.occurrences,
+    occurrences:structuredClone(currentEval.occurrences),
     score:calculateScore(currentEval),
     initialScore:Number(state.settings.initialScore || 10)
   };
@@ -1119,12 +1278,10 @@ function saveEvaluation(){
     state.evaluations.push(data);
   }
   state.selectedReportId = data.id;
-  saveState();
+  if(!saveState()) return;
   currentEval = emptyEvaluation();
   currentEval.employeeId = data.employeeId;
-  $("evalPositive").value = "";
-  $("evalGeneralNote").value = "";
-  $("evalJustification").value = "";
+  fillFeedbackFields();
   renderAll();
   setView("reports");
   renderReportSelectors();
@@ -1132,11 +1289,6 @@ function saveEvaluation(){
   renderSelectedReport();
   notify(editingExisting ? "AvaliaÃƒÂ§ÃƒÂ£o atualizada e relatÃƒÂ³rio aberto." : "AvaliaÃƒÂ§ÃƒÂ£o salva e relatÃƒÂ³rio aberto.");
   window.scrollTo({top:0, behavior:"auto"});
-  setTimeout(() => {
-    setView("reports");
-    if($("reportEvaluation")) $("reportEvaluation").value = data.id;
-    renderSelectedReport();
-  }, 200);
 }
 
 function renderDashboard(){
@@ -1243,7 +1395,7 @@ function renderTopEvolution(){
     const values = state.evaluations.filter(e => e.employeeId === employee.id).sort((a,b)=>new Date(a.createdAt)-new Date(b.createdAt));
     return values.length >= 2 ? {employee,delta:values.at(-1).score - values[0].score,latest:values.at(-1)} : null;
   }).filter(Boolean).sort((a,b)=>b.delta-a.delta);
-  $("topEvolution").innerHTML = rows.slice(0,6).map(row => `<div class="ranking-row"><img src="${row.employee.photo || defaultPhoto}" alt=""><div><strong>${esc(row.employee.name)}</strong><small>EvoluÃƒÂ§ÃƒÂ£o desde a primeira avaliaÃƒÂ§ÃƒÂ£o</small></div><strong>${row.delta >= 0 ? "+" : ""}${scoreText(row.delta)}</strong></div>`).join("") || `<div class="empty">EvoluÃƒÂ§ÃƒÂ£o exige pelo menos duas avaliaÃƒÂ§ÃƒÂµes.</div>`;
+  $("topEvolution").innerHTML = rows.slice(0,6).map(row => `<div class="ranking-row"><img src="${esc(row.employee.photo || defaultPhoto)}" alt=""><div><strong>${esc(row.employee.name)}</strong><small>EvoluÃƒÂ§ÃƒÂ£o desde a primeira avaliaÃƒÂ§ÃƒÂ£o</small></div><strong>${row.delta >= 0 ? "+" : ""}${scoreText(row.delta)}</strong></div>`).join("") || `<div class="empty">EvoluÃƒÂ§ÃƒÂ£o exige pelo menos duas avaliaÃƒÂ§ÃƒÂµes.</div>`;
 }
 
 function renderTimeline(){
@@ -1261,7 +1413,7 @@ function timelineSellerCards(selectedId){
       const activeCount = employeeEvaluations.reduce((sum, item) => sum + occurrenceList(item).length, 0);
       const last = latest.get(employee.id);
       return `<button class="seller-summary-card ${selectedId === employee.id ? "is-selected" : ""}" type="button" data-view-employee-history="${employee.id}">
-        <img src="${employee.photo || defaultPhoto}" alt="">
+        <img src="${esc(employee.photo || defaultPhoto)}" alt="">
         <span>
           <strong>${esc(employee.name)}</strong>
           <small>${esc(employee.role)} - ${esc(employee.sector)}</small>
@@ -1311,8 +1463,8 @@ function timelineOpportunity(evaluation, occurrence){
     </div>
     <b>-${pointsText(occurrence.finalPoints)}</b>
     <div class="opportunity-actions">
-      <button class="button success" data-resolve-opportunity="${evaluation.id}|${occurrence.criteriaId}" type="button">Marcar como resolvida</button>
-      <button class="button secondary" data-contest="${evaluation.id}|${occurrence.criteriaId}" type="button">Editar status</button>
+      <button class="button success" data-resolve-opportunity="${evaluation.id}|${esc(occurrence.criteriaId)}" type="button">Marcar como resolvida</button>
+      <button class="button secondary" data-contest="${evaluation.id}|${esc(occurrence.criteriaId)}" type="button">Editar status</button>
     </div>
   </article>`;
 }
@@ -1344,7 +1496,7 @@ function resolveOpportunity(encoded){
   });
   evaluation.updatedAt = now;
   evaluation.score = calculateScore(evaluation);
-  saveState();
+  if(!saveState()){ renderAll(); return; }
   renderAll();
   if(window.p360PushCloudNow) window.p360PushCloudNow("linha-do-tempo-resolvida");
 }
@@ -1389,7 +1541,7 @@ function contestOccurrence(encoded){
   occurrence.audit = occurrence.audit || [];
   occurrence.audit.push({at:new Date().toISOString(),manager:"Administrador",action:`Analise: ${decision}`,note:evaluation.justification || "",quantity:occurrence.quantity,severity:occurrence.severity,status:occurrence.status});
   evaluation.score = calculateScore(evaluation);
-  saveState();
+  if(!saveState()){ renderAll(); return; }
   renderAll();
   if(window.p360PushCloudNow) window.p360PushCloudNow("linha-do-tempo-status");
 }
@@ -1401,7 +1553,7 @@ function deleteEvaluation(evaluationId){
   if(!confirm(`Excluir esta avaliacao de ${name}? Esta acao remove o registro do historico, relatorios e rankings.`)) return;
   state.evaluations = state.evaluations.filter(item => item.id !== evaluationId);
   if(state.selectedReportId === evaluationId) state.selectedReportId = "";
-  saveState();
+  if(!saveState()){ renderAll(); return; }
   renderAll();
   if(window.p360PushCloudNow) window.p360PushCloudNow("excluir-avaliacao");
   if(typeof notify === "function") notify("Avaliacao excluida.");
@@ -1468,7 +1620,7 @@ function persistSettingsFromInputs(){
       if(ca) criteria.active = ca.value === "true";
     });
   });
-  saveState();
+  if(!saveState()){ renderSettings(); return; }
   updateAutoPointFields();
   renderChecklist();
   renderDashboard();
@@ -1500,24 +1652,25 @@ function selectedEvaluation(){
 function reportHtml(type, evaluation){
   if(!evaluation) return `<div class="empty empty-action"><strong>Nenhuma avaliacao salva.</strong><span>Crie uma avaliacao para gerar parcial, fechamento, PDI e arte profissional.</span><button class="button primary" data-view="evaluation" type="button">Criar avaliacao</button></div>`;
   const occs = occurrenceList(evaluation);
-  const positives = evaluation.positive || "Manter comportamentos positivos observados e registrar novas evidencias no proximo ciclo.";
-  const titleMap = {weekly:"Parcial semanal",fortnight:"Parcial quinzenal",monthly:"Fechamento mensal",compare:"Comparativo entre meses",pdi:"Plano de desenvolvimento individual"};
   if(type === "compare"){
     const rows = state.evaluations.filter(item => item.employeeId === evaluation.employeeId).sort((a,b)=>a.month.localeCompare(b.month));
     return `<div class="exec-report"><div class="exec-report-top"><div><span>MÃƒâ€°TODO SOBRAL</span><h3>Comparativo entre meses</h3><p>${esc(evaluation.employeeSnapshot.name)} | ${esc(evaluation.employeeSnapshot.sector)}</p></div></div><div class="exec-block"><table class="exec-table"><tr><th>Mes</th><th>Nota</th><th>OcorrÃƒÂªncias</th><th>Quantidade</th><th>Classificacao</th></tr>${rows.map(item => `<tr><td>${esc(item.month)}</td><td>${scoreText(item.score)}</td><td>${occurrenceList(item).length}</td><td>${occurrenceList(item).reduce((sum,o)=>sum+Number(o.quantity || 0),0)}</td><td>${classification(item.score)}</td></tr>`).join("")}</table></div></div>`;
   }
   const pdi = occs.slice(0,4).map(item => `<tr><td>${esc(item.categoryName)}</td><td>${esc(item.criteriaName)}</td><td>${esc(item.correctiveAction || actionPlanText(item))}</td><td>PrÃƒÂ³ximo ciclo</td><td>Foto, checklist ou validaÃƒÂ§ÃƒÂ£o do gestor.</td></tr>`).join("");
   const stats = reportStats(evaluation);
+  const attachments = Object.values(evaluation.occurrences || {}).flatMap(occurrence =>
+    normalizeEvidenceList(occurrence.evidence).map(item => ({item, url:evidenceUrl(item), criterion:occurrence.criteriaName}))
+  );
   const exec = executiveClassification(evaluation.score);
   const feedback = performanceFeedback(evaluation.score, `${evaluation.employeeId}|${evaluation.employeeSnapshot.name}|${evaluation.date}`, stats.active.length);
   return `<div class="exec-report">
     <div class="exec-report-top">
       <div><span>MÃƒâ€°TODO SOBRAL</span><h3>Performance Individual 360</h3><p>RelatÃƒÂ³rio Executivo de Desenvolvimento</p></div>
-      <div class="exec-meta"><img class="exec-brand-logo" src="${zenirLogo}" alt="Zenir"><strong>${esc(state.settings.company || "Empresa")}</strong><small>Filial: ${esc(evaluation.employeeSnapshot.sector || "-")}</small><small>Data: ${dateText(evaluation.date)}</small><small>PerÃƒÂ­odo: ${esc(evaluation.month || "-")}</small></div>
+      <div class="exec-meta"><img class="exec-brand-logo" src="${zenirLogo}" alt="Zenir"><strong>${esc(state.settings.company || "Empresa")}</strong><small>Filial · ${esc(state.activeBranchName)}</small><small>Setor · ${esc(evaluation.employeeSnapshot.sector || "-")}</small><small>Data: ${dateText(evaluation.date)}</small><small>PerÃƒÂ­odo: ${esc(evaluation.month || "-")}</small></div>
     </div>
     <div class="exec-hero">
       <div class="exec-person">
-        <img src="${evaluation.employeeSnapshot.photo || defaultPhoto}" alt="">
+        <img src="${esc(evaluation.employeeSnapshot.photo || defaultPhoto)}" alt="">
         <div><span>Colaborador</span><h2>${esc(evaluation.employeeSnapshot.name)}</h2><p>${esc(evaluation.employeeSnapshot.role)} | ${esc(evaluation.employeeSnapshot.sector)}</p><p>Gestor responsÃƒÂ¡vel: ${esc(evaluation.manager)}</p></div>
       </div>
       <div class="exec-score" style="--score-color:${exec.color};--score-soft:${exec.soft}">
@@ -1528,11 +1681,22 @@ function reportHtml(type, evaluation){
       ${[["OcorrÃªncias",stats.active.length],["Pontos descontados",pointsText(stats.discount)],["Qtd. registros",stats.totalQuantity],["Resolvidas",stats.resolved],["Pendentes",stats.pending],["Tempo mÃ©dio",stats.avgRegularization]].map(([label,value])=>`<div><span>${label}</span><strong>${value}</strong></div>`).join("")}
     </div>
     <section class="exec-block"><h4>Resumo Executivo</h4><p>Este relatÃƒÂ³rio consolida desempenho, ocorrÃƒÂªncias, aÃƒÂ§ÃƒÂµes corretivas e oportunidades de evoluÃƒÂ§ÃƒÂ£o do colaborador no perÃƒÂ­odo avaliado.</p></section>
-    <section class="exec-block"><h4>Pontos Fortes</h4><div class="positive-badges">${positiveCategoryBadges(evaluation).map(item=>`<span>${esc(cleanPositiveBadgeLabel(item))}</span>`).join("") || `<span>Foco total nas oportunidades registradas neste ciclo.</span>`}</div><p class="strong-points-note">${esc(strongPointsMessage(evaluation))}</p></section>
+    <section class="exec-block"><h4>Pontos fortes</h4>
+      ${evaluation.positive ? `<p class="feedback-text">${esc(evaluation.positive)}</p>` : ""}
+      <div class="positive-badges">${positiveCategoryBadges(evaluation).map(item=>`<span>${esc(cleanPositiveBadgeLabel(item))}</span>`).join("") || `<span>Foco total nas oportunidades registradas neste ciclo.</span>`}</div><p class="strong-points-note">${esc(strongPointsMessage(evaluation))}</p></section>
+    <section class="exec-block"><h4>Pontos a desenvolver</h4><p class="feedback-text">${esc(evaluation.generalNote || "Sem pontos registrados pelo gestor.")}</p></section>
     <section class="exec-block"><h4>Oportunidades de Melhoria</h4><table class="exec-table exec-opportunity-table"><tr><th>Categoria</th><th>CritÃƒÂ©rio</th><th>Qtd</th><th>Status</th><th>AÃƒÂ§ÃƒÂ£o Recomendada</th><th>Feedback</th></tr>${stats.records.map(item => `<tr><td>${esc(item.categoryName)}</td><td>${esc(item.criteriaName)}</td><td>${Number(item.quantity || 0) || "-"}</td><td>${esc(statusShort(item.status))}</td><td>${esc(actionPlanText(item))}</td><td>${esc(directionalOccurrenceFeedback(item, evaluation))}</td></tr>`).join("") || `<tr><td colspan="6">Nenhuma ocorrÃƒÂªncia registrada.</td></tr>`}</table></section>
-    ${evaluation.generalNote ? `<section class="exec-block"><h4>ObservaÃƒÂ§ÃƒÂ£o do Gestor</h4><p>${esc(evaluation.generalNote)}</p></section>` : ""}
     <section class="exec-block"><h4>Justificativa do Colaborador</h4><p>${esc(evaluation.justification || "Sem justificativa registrada.")}</p></section>
-    <section class="exec-block"><h4>Plano de Desenvolvimento</h4><table class="exec-table"><tr><th>ÃƒÂrea</th><th>Foco</th><th>AÃƒÂ§ÃƒÂ£o</th><th>Prazo</th><th>EvidÃƒÂªncia</th></tr>${pdi || `<tr><td colspan="5">Manter desempenho e registrar boas prÃƒÂ¡ticas.</td></tr>`}</table></section>
+    <section class="exec-block"><h4>Plano de desenvolvimento individual (PDI)</h4>
+      <h5>Próximo passo</h5>
+      <p class="feedback-text">${esc(evaluation.nextStep || "Sem ação combinada.")}</p>
+      ${evaluation.nextStepOwner ? `<p><strong>Responsável</strong> · ${esc(evaluation.nextStepOwner)}</p>` : ""}
+      ${evaluation.nextStepDue ? `<p><strong>Prazo</strong> · ${esc(dateText(evaluation.nextStepDue))}</p>` : ""}
+      <table class="exec-table"><tr><th>ÃƒÂrea</th><th>Foco</th><th>AÃƒÂ§ÃƒÂ£o</th><th>Prazo</th><th>EvidÃƒÂªncia</th></tr>${pdi || `<tr><td colspan="5">Manter desempenho e registrar boas prÃƒÂ¡ticas.</td></tr>`}</table></section>
+    ${attachments.length ? `<section class="exec-block"><h4>Evidências</h4><ul class="report-evidence">${attachments.map(({item, url, criterion}) => `<li>
+      ${url.startsWith("data:image/") ? `<img src="${url}" alt="">` : ""}
+      ${esc(criterion || "Ocorrência")} · ${url ? `<a href="${url}" download="${esc(item.name || "evidencia")}">${esc(item.name || item.type)}</a>` : esc(item.name || item.type)}
+    </li>`).join("")}</ul></section>` : ""}
   </div>`;
 }
 
@@ -1540,9 +1704,8 @@ function renderSelectedReport(type="monthly"){
   const evaluation = selectedEvaluation();
   if(evaluation){
     state.selectedReportId = evaluation.id;
-    try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch{}
   }
-  $("reportOutput").innerHTML = reportHtml(type, evaluation).replaceAll("Filial:", "Setor:");
+  $("reportOutput").innerHTML = reportHtml(type, evaluation);
   // Desenho controlado: evita travar o app na abertura/atualizaÃ§Ã£o.
   if($("view-reports")?.classList.contains("is-active")){
     clearTimeout(window.__p360DrawTimer);
@@ -1638,7 +1801,9 @@ function loadImage(src){
   return promise;
 }
 
+let artRenderId = 0;
 async function drawShareArt(evaluation, width=1240, height=1754){
+  const renderId = ++artRenderId;
   const canvas = $("shareCanvas");
   canvas.width = width;
   canvas.height = height;
@@ -1699,9 +1864,10 @@ async function drawShareArt(evaluation, width=1240, height=1754){
   const employeeImg = await loadImage(evaluation.employeeSnapshot.photo || defaultPhoto);
   const logoZenirImg = await loadImage(zenirLogo);
   const logoFocoImg = await loadImage(focoLogo);
+  if(renderId !== artRenderId) return;
   const photoEvidence = [];
   for(const item of stats.records){
-    for(const ev of (item.evidence || [])){
+    for(const ev of normalizeEvidenceList(item.evidence)){
       if(String(ev.type || "").toLowerCase().includes("foto") && ev.data){
         photoEvidence.push({...ev, categoryName:item.categoryName, criteriaName:item.criteriaName});
       }
@@ -1827,6 +1993,7 @@ async function drawShareArt(evaluation, width=1240, height=1754){
     setFont(900,22,"#101827"); ctx.fillText("EvidÃªncias fotogrÃ¡ficas", sx(78), sx(y+42));
     for(let i=0;i<thumbs.length;i++){
       const evImg = await loadImage(thumbs[i].data);
+      if(renderId !== artRenderId) return;
       const col = i % 6;
       const row = Math.floor(i / 6);
       const tx = 78 + col * 178;
@@ -1919,30 +2086,85 @@ function sendEvaluationWhatsApp(){
 }
 
 function exportBackup(){
-  const blob = new Blob([JSON.stringify(state,null,2)],{type:"application/json"});
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `performance-individual-backup-${todayISO()}.json`;
-  link.click();
-  URL.revokeObjectURL(url);
+  try{
+    const data = JSON.parse(committedState);
+    const payload = {app:"Performance Individual 360", version:"piloto-loja-28", exportedAt:new Date().toISOString(), storageKey:STORAGE_KEY, data};
+    const blob = new Blob([JSON.stringify(payload)], {type:"application/json;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Performance360_Backup_${todayISO()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    notify("Download do backup iniciado.");
+  }catch(error){
+    console.error(error);
+    alert("Não foi possível gerar o backup neste navegador.");
+  }
 }
 
-function importBackup(file){
-  const reader = new FileReader();
-  reader.onload = () => {
-    try{
-      const data = JSON.parse(reader.result);
-      if(!data.employees || !data.categories) throw new Error();
-      state = data;
-      saveState();
-      renderAll();
-      alert("Backup importado.");
-    }catch{
-      alert("Arquivo invalido.");
-    }
-  };
-  reader.readAsText(file);
+function validateBackup(raw){
+  const isObject = value => value && typeof value === "object" && !Array.isArray(value);
+  const hasId = item => isObject(item) && typeof item.id === "string" && /^[\w-]+$/.test(item.id);
+  const validRecords = items => Array.isArray(items) && items.every(hasId) &&
+    new Set(items.map(item => item.id)).size === items.length;
+  const validData = value => isObject(value) && validRecords(value.employees) &&
+    validRecords(value.evaluations) && value.evaluations.every(item =>
+      isObject(item.employeeSnapshot) && isObject(item.occurrences || {}) &&
+      Object.values(item.occurrences || {}).every(isObject)
+    );
+  if(!isObject(raw) || (raw.storageKey && raw.storageKey !== STORAGE_KEY)) return false;
+  const data = raw.data || raw;
+  if(!validData(data) || !validRecords(data.categories) ||
+      !data.categories.every(category => validRecords(category.criteria))) return false;
+  const store = data.branchStore;
+  if(store && (!validRecords(store.branches) || !store.branches.some(branch => branch.id === store.activeId) ||
+      !store.branches.every(branch => typeof branch.name === "string" && validData(branch.data)))) return false;
+  return data;
+}
+
+async function importBackup(file){
+  let data;
+  try{
+    const contents = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(file);
+    });
+    data = validateBackup(JSON.parse(contents));
+  }catch(error){ console.warn(error); }
+  finally{ $("importBackupInput").value = ""; }
+  if(!data){
+    alert("Arquivo inválido. Selecione um backup JSON exportado pelo Performance 360. Os dados locais foram preservados.");
+    return;
+  }
+  const next = withBranchStore({...structuredClone(defaults), ...data, settings:{...defaults.settings, ...data.settings}},
+    data.branchStore, "Filial atual");
+  const branches = next.branchStore.branches;
+  const employees = branches.reduce((total, branch) => total + branch.data.employees.length, 0);
+  const evaluations = branches.reduce((total, branch) => total + branch.data.evaluations.length, 0);
+  if(!confirm(`Restaurar backup com ${branches.length} filial(is), ${employees} colaborador(es) e ${evaluations} avaliação(ões)?
+
+Isso substitui a base deste navegador. Se precisar guardá-la, cancele e exporte o backup atual primeiro.`)) return;
+  if(!persistState(next, {replaceUnreadable:true})) return;
+  rebalanceCriteriaPoints();
+  resetBranchViews();
+  notify("Backup restaurado neste navegador.");
+}
+
+function clearPlatformData(){
+  if(!confirm("Apagar todas as filiais e avaliações locais deste navegador? Se precisar guardar os registros, cancele e exporte um backup primeiro.")) return;
+  if(!persistState(withBranchStore(structuredClone(defaults), null, "Loja 28"), {replaceUnreadable:true})) return;
+  try{
+    localStorage.removeItem(`${STORAGE_KEY}_snapshots_v1`);
+    localStorage.removeItem(`${STORAGE_KEY}_lastSafeCopy`);
+  }catch(error){ console.warn(error); }
+  rebalanceCriteriaPoints();
+  resetBranchViews();
+  notify("Dados locais apagados.");
 }
 
 function editEvaluation(evaluationId){
@@ -1959,24 +2181,23 @@ function editEvaluation(evaluationId){
     occurrences:structuredClone(evaluation.occurrences || {}),
     positive:evaluation.positive || "",
     generalNote:evaluation.generalNote || "",
+    nextStep:evaluation.nextStep || "",
+    nextStepOwner:evaluation.nextStepOwner || "",
+    nextStepDue:evaluation.nextStepDue || "",
     justification:evaluation.justification || ""
   };
   $("evalEmployee").value = currentEval.employeeId;
   $("evalManager").value = currentEval.manager;
   $("evalDate").value = currentEval.date;
   $("evalMonth").value = currentEval.month;
-  $("evalPositive").value = currentEval.positive || "";
-  $("evalGeneralNote").value = currentEval.generalNote || "";
-  $("evalJustification").value = currentEval.justification || "";
+  fillFeedbackFields();
   setView("evaluation");
   renderSelectedEmployee();
   renderChecklist();
-  document.getElementById("view-evaluation")?.scrollIntoView({behavior:"smooth", block:"start"});
 }
 
 function renderAll(){
-  sanitizeState();
-  saveState();
+  $("brandName").textContent = state.settings.company || "Empresa";
   renderEmployees();
   renderChecklist();
   renderSettings();
@@ -2223,6 +2444,8 @@ function setupEvents(){
       $("correctiveOther").value = knownActions.includes(action) ? "" : action;
       $("correctiveOtherWrap").hidden = $("correctiveAction").value !== "Outro";
       $("evidencePhoto").value = $("evidenceVideo").value = $("evidenceAudio").value = "";
+      pendingEvidenceRemovals = new Set();
+      renderNoteEvidence(currentEval.occurrences[editingNoteKey]);
       $("noteDialogTitle").textContent = currentEval.occurrences[editingNoteKey].criteriaName;
       $("noteDialog").showModal();
     }
@@ -2272,22 +2495,28 @@ function setupEvents(){
     if(event.target.id === "historyEmployee") renderTimeline();
     if(event.target.id === "dashboardSector") renderDashboard();
     if(event.target.id === "reportEvaluation") renderSelectedReport();
-    if(event.target.id === "employeePhoto" && event.target.files[0]) fileToDataUrl(event.target.files[0]).then(src => $("employeePhotoPreview").src = src);
-    if(event.target.id === "importBackupInput" && event.target.files[0]) window.importBackup(event.target.files[0]);
+    if(event.target.id === "employeePhoto" && event.target.files[0]) previewEmployeePhoto(event.target);
+    if(event.target.id === "importBackupInput" && event.target.files[0]) importBackup(event.target.files[0]);
     if(event.target.id === "correctiveAction") $("correctiveOtherWrap").hidden = event.target.value !== "Outro";
-    if(event.target.closest("#view-settings")) persistSettingsFromInputs();
+    if(event.target.closest("#view-settings") && event.target.matches("input:not([type=file]), select, textarea")) persistSettingsFromInputs();
   });
   document.addEventListener("input", event => {
     if(event.target.id === "occurrenceQuantity") $("occurrenceSeverity").value = quantitySeverity(event.target.value).label;
-    if(event.target.closest("#view-settings")) persistSettingsFromInputs();
+    if(event.target.closest("#view-settings") && event.target.matches("input:not([type=file]), select, textarea")) persistSettingsFromInputs();
   });
   $("employeeForm").addEventListener("submit", saveEmployee);
   $("cancelEmployeeButton").addEventListener("click", clearEmployeeForm);
   $("newEmployeeButton").addEventListener("click", () => { clearEmployeeForm(); $("employeeForm").hidden = false; setView("employees"); $("employeeName").focus(); });
   $("noteForm").addEventListener("submit", saveNote);
+  $("savedEvidenceList").addEventListener("click", event => {
+    const button = event.target.closest("[data-remove-evidence]");
+    if(!button) return;
+    pendingEvidenceRemovals.add(Number(button.dataset.removeEvidence));
+    renderNoteEvidence(currentEval.occurrences[editingNoteKey]);
+  });
   $("cancelNoteButton").addEventListener("click", () => $("noteDialog").close());
   $("saveEvalButton").addEventListener("click", saveEvaluation);
-  $("clearEvalButton").addEventListener("click", () => { if(confirm("Limpar avaliaÃƒÂ§ÃƒÂ£o atual?")){ currentEval = emptyEvaluation(); currentEval.employeeId = $("evalEmployee").value; $("evalPositive").value = $("evalGeneralNote").value = $("evalJustification").value = ""; renderChecklist(); } });
+  $("clearEvalButton").addEventListener("click", () => { if(confirm("Limpar avaliaÃƒÂ§ÃƒÂ£o atual?")){ currentEval = emptyEvaluation(); currentEval.employeeId = $("evalEmployee").value; fillFeedbackFields(); renderChecklist(); } });
   $("previewImageButton").addEventListener("click", () => { const data = collectEvaluation(); drawShareArt(data); setView("reports"); });
   $("weeklyReportButton").addEventListener("click", () => renderSelectedReport("weekly"));
   $("fortnightReportButton").addEventListener("click", () => renderSelectedReport("fortnight"));
@@ -2295,11 +2524,14 @@ function setupEvents(){
   $("compareReportButton").addEventListener("click", () => renderSelectedReport("compare"));
   $("pdiReportButton").addEventListener("click", () => renderSelectedReport("pdi"));
   $("downloadImageButton").addEventListener("click", () => downloadArt(4));
-  $("downloadPdfButton").addEventListener("click", () => window.print());
+  $("downloadPdfButton").addEventListener("click", () => {
+    if(!selectedEvaluation()) return alert("Selecione uma avaliação para gerar o PDF.");
+    window.print();
+  });
   $("whatsappButton").addEventListener("click", sendEvaluationWhatsApp);
   $("quickShareButton").addEventListener("click", () => { setView("reports"); renderSelectedReport(); });
-  $("exportBackupButton").addEventListener("click", () => window.exportBackup());
-  $("resetDataButton").addEventListener("click", () => { if(confirm("Apagar todos os dados locais?")){ localStorage.removeItem(STORAGE_KEY); state = structuredClone(defaults); currentEval = emptyEvaluation(); renderAll(); } });
+  $("exportBackupButton").addEventListener("click", () => exportBackup());
+  $("resetDataButton").addEventListener("click", clearPlatformData);
   $("evalDate").addEventListener("change", () => currentEval.date = $("evalDate").value);
   $("evalMonth").addEventListener("change", () => currentEval.month = $("evalMonth").value);
 }
@@ -2441,6 +2673,7 @@ function init(){
     $("evidencePhoto").removeAttribute("capture");
   }
   setupEvents();
+  rebalanceCriteriaPoints();
   renderAll();
 }
 
@@ -3146,10 +3379,9 @@ else init();
 
 
 
-/* AJUSTE v33 - performance: bloqueia handlers duplicados de imagem e backup */
+/* AJUSTE v33 - performance: bloqueia handlers duplicados de imagem */
 (function sobralPerformanceGuardV33(){
   let imageBusy = false;
-  let backupBusy = false;
 
   function cleanFileNameV33(value){
     return String(value || "colaborador")
@@ -3234,38 +3466,6 @@ else init();
     }
   }
 
-  function exportBackupV33(button){
-    if(backupBusy) return;
-    backupBusy = true;
-    const original = button?.textContent || "Backup JSON";
-    if(button){
-      button.disabled = true;
-      button.textContent = "Gerando...";
-    }
-    try{
-      if(typeof saveState === "function") saveState();
-      const payload = {
-        app: "Performance Individual 360",
-        version: "20260710-v33-performance",
-        exportedAt: new Date().toISOString(),
-        storageKey: typeof STORAGE_KEY !== "undefined" ? STORAGE_KEY : "performance360",
-        data: state
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], {type:"application/json;charset=utf-8"});
-      const date = typeof todayISO === "function" ? todayISO() : new Date().toISOString().slice(0,10);
-      downloadBlobV33(blob, `Performance360_Backup_${date}.json`);
-      notifyV33("Backup JSON gerado.");
-    }catch(error){
-      console.error(error);
-      alert("Nao foi possivel gerar o backup neste aparelho.");
-    }finally{
-      backupBusy = false;
-      if(button){
-        button.disabled = false;
-        button.textContent = original;
-      }
-    }
-  }
 
   window.addEventListener("click", event => {
     if(window.__p360FastExportV53 && event.target?.closest?.("#downloadImageButton")) return;
@@ -3276,13 +3476,6 @@ else init();
       event.stopImmediatePropagation();
       downloadImageV33(imageButton);
       return;
-    }
-    const backupButton = event.target?.closest?.("#exportBackupButton");
-    if(backupButton){
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      exportBackupV33(backupButton);
     }
   }, true);
 
@@ -3442,10 +3635,9 @@ else init();
   [200,800,1800,3200].forEach(delay => setTimeout(inject, delay));
 })();
 
-/* AJUSTE v34 - guarda final real para download e backup */
+/* AJUSTE v34 - guarda para download de imagem */
 (function sobralLastPerformanceGuardV34(){
   let imageBusy = false;
-  let backupBusy = false;
   const fileName = value => String(value || "colaborador").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/gi,"-").replace(/^-+|-+$/g,"").toLowerCase() || "colaborador";
   const toast = message => { if(typeof notify === "function") notify(message); };
   function currentEvaluation(){
@@ -3499,31 +3691,6 @@ else init();
       if(button){ button.disabled = false; button.textContent = original; }
     }
   }
-  function backupDownload(button){
-    if(backupBusy) return;
-    backupBusy = true;
-    const original = button?.textContent || "Backup JSON";
-    if(button){ button.disabled = true; button.textContent = "Gerando..."; }
-    try{
-      if(typeof saveState === "function") saveState();
-      const payload = {
-        app:"Performance Individual 360",
-        version:"20260710-v34-performance",
-        exportedAt:new Date().toISOString(),
-        storageKey:typeof STORAGE_KEY !== "undefined" ? STORAGE_KEY : "performance360",
-        data:state
-      };
-      const date = typeof todayISO === "function" ? todayISO() : new Date().toISOString().slice(0,10);
-      saveBlob(new Blob([JSON.stringify(payload,null,2)], {type:"application/json;charset=utf-8"}), `Performance360_Backup_${date}.json`);
-      toast("Backup JSON gerado.");
-    }catch(error){
-      console.error(error);
-      alert("Nao foi possivel gerar o backup neste aparelho.");
-    }finally{
-      backupBusy = false;
-      if(button){ button.disabled = false; button.textContent = original; }
-    }
-  }
   window.addEventListener("click", event => {
     if(window.__p360FastExportV53 && event.target?.closest?.("#downloadImageButton")) return;
     const imageButton = event.target?.closest?.("#downloadImageButton");
@@ -3533,13 +3700,6 @@ else init();
       event.stopImmediatePropagation();
       imageDownload(imageButton);
       return;
-    }
-    const backupButton = event.target?.closest?.("#exportBackupButton");
-    if(backupButton){
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      backupDownload(backupButton);
     }
   }, true);
   function boot(){
@@ -6670,119 +6830,6 @@ else init();
 
 /* AJUSTE v24 - atualizaÃ§Ã£o PWA, backup seguro, menu superior e acabamento final */
 (function sobralUpdateBackupMenuV24(){
-  const APP_INTERNAL_VERSION = "20260708-v24";
-  const BACKUP_KEY = `${STORAGE_KEY}_snapshots_v1`;
-
-  function safeJsonParse(value, fallback){ try{return JSON.parse(value);}catch{return fallback;} }
-  function backupPayload(reason="manual"){
-    return {
-      app:"Performance Individual 360",
-      version:APP_INTERNAL_VERSION,
-      reason,
-      exportedAt:new Date().toISOString(),
-      storageKey:STORAGE_KEY,
-      data:state
-    };
-  }
-  function createLocalSnapshot(reason="seguranca"){
-    try{
-      const list = safeJsonParse(localStorage.getItem(BACKUP_KEY) || "[]", []);
-      list.unshift(backupPayload(reason));
-      localStorage.setItem(BACKUP_KEY, JSON.stringify(list.slice(0,8)));
-      return true;
-    }catch(error){ console.warn("Snapshot nÃ£o criado", error); return false; }
-  }
-  window.sobralCreateLocalSnapshot = createLocalSnapshot;
-
-  const originalSaveState = window.saveState || saveState;
-  window.saveState = function(){
-    const result = originalSaveState.apply(this, arguments);
-    try{ localStorage.setItem(`${STORAGE_KEY}_lastSafeCopy`, JSON.stringify(backupPayload("copia-segura"))); }catch{}
-    return result;
-  };
-
-  async function saveBlobOnDevice(blob, fileName, successMessage){
-    const file = new File([blob], fileName, {type: blob.type || "application/json"});
-    const canShareFile = Boolean(navigator.canShare && navigator.canShare({files:[file]}));
-    if(canShareFile){
-      try{
-        await navigator.share({files:[file], title:fileName, text:"Backup do Performance 360"});
-        notify(successMessage || "Arquivo pronto para salvar/compartilhar.");
-        return true;
-      }catch(error){
-        if(error && error.name === "AbortError") return false;
-        console.warn("Compartilhamento indisponÃ­vel, tentando download direto", error);
-      }
-    }
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = fileName;
-    link.rel = "noopener";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),1500);
-    notify(successMessage || "Download iniciado.");
-    return true;
-  }
-
-  window.Performance360DataService = {
-    storageKey: STORAGE_KEY,
-    carregarDados(){ return safeJsonParse(localStorage.getItem(STORAGE_KEY) || "null", null); },
-    salvarDados(nextState){ localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState)); },
-    exportarBackup(){ return backupPayload("exportacao-manual"); },
-    importarBackup(raw){ return raw && raw.data && raw.storageKey ? raw.data : raw; },
-    sincronizarDados(){
-      console.info("SincronizaÃ§Ã£o em tempo real exige banco online, como Firebase Firestore ou Supabase. localStorage nÃ£o sincroniza entre aparelhos nem por Wi-Fi.");
-      return false;
-    }
-  };
-
-  window.exportBackup = async function(){
-    try{ originalSaveState(); }catch{}
-    const payload = backupPayload("exportacao-manual");
-    const fileName = `Performance360_Backup_${todayISO()}.json`;
-    const blob = new Blob([JSON.stringify(payload,null,2)],{type:"application/json;charset=utf-8"});
-    await saveBlobOnDevice(blob, fileName, "Backup exportado com seguranÃ§a.");
-  };
-
-  window.importBackup = function(file){
-    if(!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try{
-        const raw = JSON.parse(reader.result);
-        const data = window.Performance360DataService.importarBackup(raw);
-        const isWrapper = Boolean(raw && raw.app === "Performance Individual 360" && raw.storageKey === STORAGE_KEY && raw.data);
-        const isLegacy = Boolean(data && Array.isArray(data.employees) && Array.isArray(data.categories));
-        if(!isLegacy) throw new Error("Formato invÃ¡lido");
-        if(raw && raw.storageKey && raw.storageKey !== STORAGE_KEY) throw new Error("Chave de armazenamento diferente");
-        const totalEmployees = Array.isArray(data.employees) ? data.employees.length : 0;
-        const totalEvaluations = Array.isArray(data.evaluations) ? data.evaluations.length : 0;
-        const message = isWrapper
-          ? `Importar este backup do Performance 360?\n\nExportado em: ${dateTimeText(raw.exportedAt)}\nColaboradores: ${totalEmployees}\nAvaliaÃ§Ãµes: ${totalEvaluations}\n\nOs dados atuais deste aparelho serÃ£o substituÃ­dos.`
-          : `Importar este arquivo de backup?\n\nColaboradores: ${totalEmployees}\nAvaliaÃ§Ãµes: ${totalEvaluations}\n\nOs dados atuais deste aparelho serÃ£o substituÃ­dos.`;
-        if(!confirm(message)) return;
-        createLocalSnapshot("antes-da-importacao");
-        state = {...structuredClone(defaults), ...data, settings:{...defaults.settings, ...(data.settings || {})}};
-        migrateCoreCategories(state);
-        originalSaveState();
-        currentEval = emptyEvaluation();
-        renderAll();
-        notify("Backup importado. Dados restaurados neste aparelho.");
-      }catch(error){
-        console.error(error);
-        alert("Arquivo invÃ¡lido. Selecione um backup JSON exportado pelo Performance 360.");
-      }finally{
-        const input = $("importBackupInput");
-        if(input) input.value = "";
-      }
-    };
-    reader.onerror = () => alert("NÃ£o foi possÃ­vel ler o arquivo. Tente selecionar o backup novamente.");
-    reader.readAsText(file);
-  };
-
   window.cleanPositiveBadgeLabel = function(value=""){
     return repairText(String(value || ""))
       .replace(/^[\sâœ“âœ”âœ…]+/gu, "")
@@ -6881,22 +6928,9 @@ else init();
     if(panel) panel.hidden = true;
     if(button) button.setAttribute("aria-expanded","false");
   }
-  function clearPlatform(){
-    if(!confirm("Antes de limpar, serÃ¡ criada uma cÃ³pia de seguranÃ§a local. Deseja continuar?")) return;
-    createLocalSnapshot("antes-de-limpar");
-    if(!confirm("Confirma apagar os dados desta plataforma neste aparelho?")) return;
-    localStorage.removeItem(STORAGE_KEY);
-    state = structuredClone(defaults);
-    currentEval = emptyEvaluation();
-    originalSaveState();
-    renderAll();
-    notify("Plataforma limpa neste aparelho.");
-  }
-
   let refreshing = false;
   function showUpdateBanner(registration){
     if(document.getElementById("appUpdateBanner")) return;
-    createLocalSnapshot("antes-da-atualizacao");
     const banner = document.createElement("div");
     banner.id = "appUpdateBanner";
     banner.className = "app-update-banner";
@@ -6904,15 +6938,17 @@ else init();
     document.body.appendChild(banner);
     banner.querySelector(".update-later").addEventListener("click", () => banner.remove());
     banner.querySelector(".update-now").addEventListener("click", () => {
-      createLocalSnapshot("atualizacao-confirmada");
       if(registration?.waiting) registration.waiting.postMessage({type:"SKIP_WAITING"});
       else location.reload();
     });
   }
   function setupUpdates(){
     if(!("serviceWorker" in navigator)) return;
+    let controller = navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if(refreshing) return;
+      const replacingController = Boolean(controller);
+      controller = navigator.serviceWorker.controller;
+      if(!replacingController || refreshing) return;
       refreshing = true;
       location.reload();
     });
@@ -6938,9 +6974,9 @@ else init();
       btn.setAttribute("aria-expanded", String(!panel.hidden));
     });
     document.addEventListener("click", event => { if(panel && !event.target.closest(".app-menu-wrap")) closeMenu(); });
-    $("menuExportBackupButton")?.addEventListener("click", () => { closeMenu(); window.exportBackup(); });
+    $("menuExportBackupButton")?.addEventListener("click", () => { closeMenu(); exportBackup(); });
     $("menuImportBackupButton")?.addEventListener("click", () => { closeMenu(); $("importBackupInput")?.click(); });
-    $("menuClearPlatformButton")?.addEventListener("click", () => { closeMenu(); clearPlatform(); });
+    $("menuClearPlatformButton")?.addEventListener("click", () => { closeMenu(); clearPlatformData(); });
     $("checkUpdateButton")?.addEventListener("click", async () => {
       closeMenu();
       const reg = await navigator.serviceWorker?.getRegistration?.();
@@ -7071,29 +7107,6 @@ else init();
     fastDownloadCurrentCanvas();
   }, true); */
 
-  // Ao limpar, a plataforma volta limpa, sem colaboradores demonstrativos.
-  function blankState(){
-    const fresh = structuredClone(defaults);
-    fresh.employees = [];
-    fresh.evaluations = [];
-    return fresh;
-  }
-  const clearBtn = document.getElementById('menuClearPlatformButton');
-  if(clearBtn){
-    clearBtn.addEventListener('click', event => {
-      event.preventDefault(); event.stopImmediatePropagation();
-      const panel = document.getElementById('appMenuPanel'); if(panel) panel.hidden = true;
-      if(!confirm('Antes de limpar, serÃ¡ criada uma cÃ³pia de seguranÃ§a local. Deseja continuar?')) return;
-      try{ if(typeof createLocalSnapshot === 'function') createLocalSnapshot('antes-de-limpar'); }catch{}
-      if(!confirm('Confirma apagar os dados desta plataforma neste aparelho?')) return;
-      localStorage.removeItem(STORAGE_KEY);
-      state = blankState();
-      currentEval = emptyEvaluation();
-      saveState();
-      renderAll();
-      if(typeof notify === 'function') notify('Plataforma limpa neste aparelho.');
-    }, true);
-  }
 })();
 
 /* ============================================================
@@ -7323,13 +7336,13 @@ else init();
       const evaluation = selectedEvaluation();
       if(evaluation){
         state.selectedReportId = evaluation.id;
-        try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch{}
-      }
+          }
       const output = document.getElementById('reportOutput');
-      if(output) output.innerHTML = reportHtml(type, evaluation).replaceAll('Filial:', 'Setor:');
+      if(output) output.innerHTML = reportHtml(type, evaluation);
 
       if(!evaluation){
         lastCanvasKey = '';
+        drawShareArt(null);
         return;
       }
 
@@ -7645,10 +7658,9 @@ else init();
   [200,800,1800,3200].forEach(delay => setTimeout(inject, delay));
 })();
 
-/* AJUSTE v34 - guarda final real para download e backup */
+/* AJUSTE v34 - guarda para download de imagem */
 (function sobralLastPerformanceGuardV34(){
   let imageBusy = false;
-  let backupBusy = false;
   const fileName = value => String(value || "colaborador").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/gi,"-").replace(/^-+|-+$/g,"").toLowerCase() || "colaborador";
   const toast = message => { if(typeof notify === "function") notify(message); };
   function currentEvaluation(){
@@ -7702,31 +7714,6 @@ else init();
       if(button){ button.disabled = false; button.textContent = original; }
     }
   }
-  function backupDownload(button){
-    if(backupBusy) return;
-    backupBusy = true;
-    const original = button?.textContent || "Backup JSON";
-    if(button){ button.disabled = true; button.textContent = "Gerando..."; }
-    try{
-      if(typeof saveState === "function") saveState();
-      const payload = {
-        app:"Performance Individual 360",
-        version:"20260710-v34-performance",
-        exportedAt:new Date().toISOString(),
-        storageKey:typeof STORAGE_KEY !== "undefined" ? STORAGE_KEY : "performance360",
-        data:state
-      };
-      const date = typeof todayISO === "function" ? todayISO() : new Date().toISOString().slice(0,10);
-      saveBlob(new Blob([JSON.stringify(payload,null,2)], {type:"application/json;charset=utf-8"}), `Performance360_Backup_${date}.json`);
-      toast("Backup JSON gerado.");
-    }catch(error){
-      console.error(error);
-      alert("Nao foi possivel gerar o backup neste aparelho.");
-    }finally{
-      backupBusy = false;
-      if(button){ button.disabled = false; button.textContent = original; }
-    }
-  }
   window.addEventListener("click", event => {
     if(window.__p360FastExportV53 && event.target?.closest?.("#downloadImageButton")) return;
     const imageButton = event.target?.closest?.("#downloadImageButton");
@@ -7736,13 +7723,6 @@ else init();
       event.stopImmediatePropagation();
       imageDownload(imageButton);
       return;
-    }
-    const backupButton = event.target?.closest?.("#exportBackupButton");
-    if(backupButton){
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      backupDownload(backupButton);
     }
   }, true);
   function boot(){
@@ -8230,169 +8210,68 @@ document.addEventListener("click", () => setTimeout(() => polish(), 0), true);
   }
 })();
 
-// Ajuste v50: modo backup manual com multiplas filiais e nuvem desativada.
-(function branchBackupModeV50(){
-  if(window.__branchBackupModeV50) return;
-  window.__branchBackupModeV50 = true;
+function resetBranchViews(){
+  currentEval = emptyEvaluation();
+  $("evalManager").value = currentEval.manager;
+  $("evalDate").value = currentEval.date;
+  $("evalMonth").value = currentEval.month;
+  $("noteDialog").close();
+  fillFeedbackFields();
+  clearEmployeeForm();
+  $("historyEmployee").value = "";
+  $("reportEvaluation").value = "";
+  $("reportOutput").innerHTML = "";
+  drawShareArt(null);
+  updateBranchLabels();
+  renderAll();
+}
 
-  const BRANCH_KEY = `${STORAGE_KEY}_branches_v50`;
-  const DISABLED_CLOUD_TEXT = "Modo backup manual";
-  let activeStore = null;
-  let applyingBranch = false;
-  let saveWrapped = false;
+function updateBranchLabels(){
+  const button = $("p360BranchButton");
+  if(button) button.innerHTML = `<small>Filial</small>${esc(state.activeBranchName)}`;
+  $("historyBranch").textContent = state.activeBranchName;
+  $("reportBranch").textContent = state.activeBranchName;
+}
 
-  const clone = value => {
-    try{ return structuredClone(value); }
-    catch{ return JSON.parse(JSON.stringify(value || null)); }
-  };
-
-  const text = value => {
-    const raw = String(value ?? "").trim();
-    return typeof repairText === "function" ? repairText(raw) : raw;
-  };
-
-  const branchId = () => `filial_${Date.now()}_${Math.random().toString(16).slice(2)}`;
-  const currentData = () => ({
-    employees: clone(state?.employees || []),
-    evaluations: clone(state?.evaluations || [])
-  });
-
-  function normalizeStore(store){
-    if(!store || !Array.isArray(store.branches)) return null;
-    const branches = store.branches
-      .filter(item => item && item.id)
-      .map(item => ({
-        id: String(item.id),
-        name: text(item.name || "Filial"),
-        data: {
-          employees: Array.isArray(item.data?.employees) ? item.data.employees : [],
-          evaluations: Array.isArray(item.data?.evaluations) ? item.data.evaluations : []
-        }
-      }));
-    if(!branches.length) return null;
-    const activeId = branches.some(item => item.id === store.activeId) ? store.activeId : branches[0].id;
-    return { activeId, branches, updatedAt: store.updatedAt || new Date().toISOString() };
-  }
-
-  function readStore(){
-    const embedded = normalizeStore(state?.branchStore);
-    const saved = (() => {
-      try{ return normalizeStore(JSON.parse(localStorage.getItem(BRANCH_KEY) || "null")); }
-      catch{ return null; }
-    })();
-
-    if(embedded && (!saved || String(embedded.updatedAt || "") >= String(saved.updatedAt || ""))){
-      localStorage.setItem(BRANCH_KEY, JSON.stringify(embedded));
-      return embedded;
-    }
-    if(saved) return saved;
-
-    const name = "Filial atual";
-    const first = { id: branchId(), name, data: currentData() };
-    return { activeId: first.id, branches: [first], updatedAt: new Date().toISOString() };
-  }
-
-  function writeStore(store){
-    const normalized = normalizeStore(store) || readStore();
-    normalized.updatedAt = new Date().toISOString();
-    activeStore = normalized;
-    localStorage.setItem(BRANCH_KEY, JSON.stringify(normalized));
-    if(state){
-      state.activeBranchId = normalized.activeId;
-      state.activeBranchName = activeBranch()?.name || "";
-      state.branchStore = normalized;
-    }
-    return normalized;
-  }
-
-  function activeBranch(){
-    const store = activeStore || readStore();
-    return store.branches.find(item => item.id === store.activeId) || store.branches[0];
-  }
-
-  function syncCurrentBranch(){
-    if(applyingBranch || !state) return;
-    const store = activeStore || readStore();
-    const branch = store.branches.find(item => item.id === store.activeId);
-    if(!branch) return;
-    branch.data = currentData();
-    writeStore(store);
-  }
-
-  function applyBranch(id, options = {}){
-    const store = activeStore || readStore();
-    const branch = store.branches.find(item => item.id === id);
-    if(!branch) return;
-
-    if(!options.skipSync) syncCurrentBranch();
-    store.activeId = branch.id;
-    writeStore(store);
-
-    applyingBranch = true;
-    try{
-      state.employees = clone(branch.data.employees || []);
-      state.evaluations = clone(branch.data.evaluations || []);
-      state.activeBranchId = branch.id;
-      state.activeBranchName = branch.name;
-      state.branchStore = store;
-      if(typeof emptyEvaluation === "function") currentEval = emptyEvaluation();
-      if(typeof saveState === "function") saveState();
-      if(typeof renderAll === "function") renderAll();
-      updateBranchButton();
-      closeBranchPanel();
-      if(typeof notify === "function") notify(`${branch.name} selecionada.`);
-    }finally{
-      applyingBranch = false;
-    }
+// Seletor de filiais do modo local.
+(function branchBackupMode(){
+  function applyBranch(id, branches = state.branchStore.branches){
+    const next = selectBranchInState({...state, selectedReportId:""}, {...state.branchStore, branches}, id);
+    if(!persistState(next)) return;
+    resetBranchViews();
+    closeBranchPanel();
+    notify(`${state.activeBranchName} selecionada.`);
   }
 
   function addBranch(){
-    const name = text(prompt("Nome da nova filial:", "Filial ")) || "";
+    const name = prompt("Nome da nova filial:")?.trim();
     if(!name) return;
-    syncCurrentBranch();
-    const store = activeStore || readStore();
-    const branch = { id: branchId(), name, data: { employees: [], evaluations: [] } };
-    store.branches.push(branch);
-    store.activeId = branch.id;
-    writeStore(store);
-    applyBranch(branch.id, { skipSync: true });
+    const branch = createBranch(name);
+    applyBranch(branch.id, [...state.branchStore.branches, branch]);
   }
 
   function renameBranch(){
-    const branch = activeBranch();
-    if(!branch) return;
-    const name = text(prompt("Nome da filial atual:", branch.name)) || "";
+    const name = prompt("Nome da filial atual:", state.activeBranchName)?.trim();
     if(!name) return;
-    const store = activeStore || readStore();
-    const item = store.branches.find(next => next.id === branch.id);
-    if(item) item.name = name;
-    writeStore(store);
-    updateBranchButton();
+    const id = state.activeBranchId;
+    const branches = state.branchStore.branches.map(branch => branch.id === id ? {...branch, name} : branch);
+    const next = selectBranchInState(state, {...state.branchStore, branches}, id);
+    if(!persistState(next)) return;
+    updateBranchLabels();
     renderBranchList();
-    if(typeof saveState === "function") saveState();
+    if($("view-reports").classList.contains("is-active")) renderSelectedReport();
   }
 
   function deleteBranch(id){
-    const store = activeStore || readStore();
-    if(store.branches.length <= 1){
+    const {branches} = state.branchStore;
+    if(branches.length <= 1){
       alert("Mantenha pelo menos uma filial cadastrada.");
       return;
     }
-    const branch = store.branches.find(item => item.id === id);
-    if(!branch || !confirm(`Excluir a filial "${branch.name}" deste aparelho?\n\nUse exportar backup antes se quiser preservar esses dados.`)) return;
-    store.branches = store.branches.filter(item => item.id !== id);
-    if(store.activeId === id) store.activeId = store.branches[0].id;
-    writeStore(store);
-    applyBranch(store.activeId, { skipSync: true });
-  }
-
-  function ensureBranchNamed(){
-    const branch = activeBranch();
-    if(!branch || branch.name !== "Filial atual") return;
-    const name = text(prompt("Informe a filial deste cadastro:", "Filial 28")) || "Filial 28";
-    branch.name = name;
-    writeStore(activeStore || readStore());
-    updateBranchButton();
+    const branch = branches.find(item => item.id === id);
+    if(!branch || !confirm(`Excluir a filial "${branch.name}" deste navegador? Exporte o backup antes se precisar guardar os registros.`)) return;
+    const remaining = branches.filter(item => item.id !== id);
+    applyBranch(id === state.activeBranchId ? remaining[0].id : state.activeBranchId, remaining);
   }
 
   function installStyle(){
@@ -8439,17 +8318,7 @@ document.addEventListener("click", () => setTimeout(() => polish(), 0), true);
     button.type = "button";
     button.addEventListener("click", openBranchPanel);
     actions.prepend(button);
-    updateBranchButton();
-  }
-
-  function updateBranchButton(){
-    const button = document.getElementById("p360BranchButton");
-    const branch = activeBranch();
-    if(button && branch) button.innerHTML = `<small>Filial</small>${escapeHtml(branch.name)}`;
-  }
-
-  function escapeHtml(value){
-    return String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[char]));
+    updateBranchLabels();
   }
 
   function installDialog(){
@@ -8486,20 +8355,19 @@ document.addEventListener("click", () => setTimeout(() => polish(), 0), true);
   function renderBranchList(){
     const list = document.getElementById("p360BranchList");
     if(!list) return;
-    const store = activeStore || readStore();
+    const store = state.branchStore;
     list.innerHTML = store.branches.map(branch => {
       const employees = branch.data?.employees?.length || 0;
       const evaluations = branch.data?.evaluations?.length || 0;
       return `<div class="p360-branch-row ${branch.id === store.activeId ? "is-active" : ""}">
-        <div><strong>${escapeHtml(branch.name)}</strong><small>${employees} colaboradores · ${evaluations} avaliações</small></div>
-        <button type="button" data-branch-select="${escapeHtml(branch.id)}">${branch.id === store.activeId ? "Atual" : "Abrir"}</button>
-        <button class="danger" type="button" data-branch-delete="${escapeHtml(branch.id)}">Excluir</button>
+        <div><strong>${esc(branch.name)}</strong><small>${employees} colaboradores · ${evaluations} avaliações</small></div>
+        <button type="button" data-branch-select="${esc(branch.id)}">${branch.id === store.activeId ? "Atual" : "Abrir"}</button>
+        <button class="danger" type="button" data-branch-delete="${esc(branch.id)}">Excluir</button>
       </div>`;
     }).join("");
   }
 
   function openBranchPanel(){
-    syncCurrentBranch();
     renderBranchList();
     const dialog = document.getElementById("p360BranchDialog");
     if(dialog) dialog.hidden = false;
@@ -8510,92 +8378,12 @@ document.addEventListener("click", () => setTimeout(() => polish(), 0), true);
     if(dialog) dialog.hidden = true;
   }
 
-  function wrapSaveState(){
-    if(saveWrapped || typeof saveState !== "function") return;
-    saveWrapped = true;
-    const original = saveState;
-    saveState = function(){
-      if(!applyingBranch){
-        if(state?.branchStore) activeStore = normalizeStore(state.branchStore) || activeStore;
-        syncCurrentBranch();
-      }
-      const store = activeStore || readStore();
-      state.branchStore = store;
-      state.activeBranchId = store.activeId;
-      state.activeBranchName = activeBranch()?.name || "";
-      const result = original.apply(this, arguments);
-      updateBranchButton();
-      return result;
-    };
-  }
-
-  function wrapBackup(){
-    if(window.__branchBackupExportWrappedV50) return;
-    window.__branchBackupExportWrappedV50 = true;
-    const originalServiceExport = window.Performance360DataService?.exportarBackup;
-    if(typeof originalServiceExport === "function"){
-      window.Performance360DataService.exportarBackup = function(){
-        syncCurrentBranch();
-        state.branchStore = activeStore || readStore();
-        return originalServiceExport.apply(this, arguments);
-      };
-    }
-    const originalExport = window.exportBackup;
-    if(typeof originalExport === "function"){
-      window.exportBackup = function(){
-        syncCurrentBranch();
-        state.branchStore = activeStore || readStore();
-        return originalExport.apply(this, arguments);
-      };
-    }
-    const originalImport = window.importBackup;
-    if(typeof originalImport === "function"){
-      window.importBackup = function(file){
-        const result = originalImport.apply(this, arguments);
-        setTimeout(() => {
-          if(state?.branchStore){
-            activeStore = normalizeStore(state.branchStore) || activeStore;
-            if(activeStore) localStorage.setItem(BRANCH_KEY, JSON.stringify(activeStore));
-            applyBranch(activeStore?.activeId, { skipSync: true });
-          }
-        }, 600);
-        return result;
-      };
-    }
-  }
-
-  function disableCloudInterface(){
-    try{
-      ["fsPerformanceIndividual360_v1_cloud_updated_at","fsPerformanceIndividual360_v1_cloud_hash"].forEach(key => localStorage.removeItem(key));
-    }catch{}
-    window.p360PullCloudNow = () => Promise.resolve({ok:false, disabled:true});
-    window.p360PushCloudNow = () => Promise.resolve({ok:false, disabled:true});
-    document.getElementById("cloudSyncStatus")?.remove();
-    if(typeof notify === "function") setTimeout(() => notify(DISABLED_CLOUD_TEXT), 700);
-  }
-
   function boot(){
     installStyle();
-    activeStore = readStore();
-    writeStore(activeStore);
-    wrapSaveState();
-    wrapBackup();
     installHeader();
     installDialog();
-    disableCloudInterface();
-    applyBranch(activeStore.activeId, { skipSync: true });
-    document.addEventListener("click", event => {
-      if(event.target.closest("#newEmployeeButton")) ensureBranchNamed();
-      if(event.target.closest("#exportBackupButton,#menuExportBackupButton")) syncCurrentBranch();
-      if(event.target.closest("#menuClearPlatformButton,#resetDataButton")){
-        localStorage.removeItem(BRANCH_KEY);
-        activeStore = null;
-      }
-    }, true);
   }
 
   if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, {once:true});
   else boot();
 })();
-
-

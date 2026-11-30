@@ -2,6 +2,12 @@
 
 Aplicativo de avaliação individual com checklist de ocorrências, histórico, relatório individual, PDI e arte para compartilhamento. O piloto começa pela **Loja 28**.
 
+## Produto independente
+
+O **Performance 360** tem identidade, interface e navegação próprias. É acessado diretamente e funciona com sua própria base local. O **Gestão de Equipes** serve de referência para o nível de acabamento e organização.
+
+Futuramente, o Gestão de Equipes poderá oferecer um atalho para o endereço do 360. A abertura pelo endereço direto continuará disponível. Esta prévia funciona sem vínculo entre os sistemas, login compartilhado ou integração de dados.
+
 ## Rodar localmente
 
 Com Python 3 instalado, execute o comando na raiz do repositório.
@@ -41,10 +47,23 @@ Para teste em um celular físico na mesma rede, use `python -m http.server 8080 
 - **Prévia da arte** abre a avaliação em andamento, identificada como rascunho, sem afetar os relatórios salvos.
 - A data e o mês iniciais usam a hora local do navegador.
 
-Com o servidor local já aberto, o teste de navegação usa uma base fictícia e isolada:
+## Painel de acompanhamento
 
-```sh
-python -m pip install playwright
-python -m playwright install chromium
-python tests/evaluation_flow.py
-```
+- **Avaliações pendentes** lista os colaboradores ativos sem avaliação salva no mês e no setor selecionados.
+- **Evolução mensal** mostra a média da avaliação mais recente de cada pessoa em cada mês, até quatro meses com registros.
+- **Ações de desenvolvimento em atraso** considera as ações em aberto com prazo vencido. Abra o relatório individual e selecione **Acompanhar ação** para registrar o status. Use **Marcar como concluída** quando a ação terminar. Registros sem status ou sem prazo ficam fora dessa contagem.
+
+## Integrações futuras
+
+**On The Job está desativado.** A área Integrações em Configurações informa o estado. A avaliação, a devolutiva, o PDF, o acompanhamento do PDI e o backup continuam funcionando localmente.
+
+| Identificador | Uso futuro |
+| --- | --- |
+| `employeeId` e `branchId` | Identificadores locais existentes. Mapear para os identificadores corporativos de pessoa, vínculo e filial em homologação, mediante conciliação. |
+| `evaluationId` | Referência à avaliação salva. O 360 continua responsável pela nota e pela devolutiva. |
+| `pdiActionId` e `activityId` | Identificadores futuros da ação do PDI e da atividade no On The Job. A ação deve ter identidade própria mesmo quando texto ou prazo forem ajustados. |
+| `assignmentId` e `eventId` | Identificadores futuros da atribuição individual e do evento de andamento. Permitem aplicar o retorno uma vez e ignorar eventos repetidos ou fora de ordem. |
+
+O envio futuro deve se limitar à pessoa e filial autorizadas, ação, atividade e prazo. O retorno previsto contém a atribuição, o identificador do evento, o estado de treinamento e a data do evento. A aplicação no trabalho é registrada pelo gestor no 360. A conclusão da atividade não altera a nota. Observações, notas, devolutivas e evidências de avaliação permanecem no 360.
+
+A repaginada não introduz configuração de credenciais, autenticação externa, URLs de conexão ou troca de dados. Os campos futuros acima descrevem o contrato planejado e dependem de autorização e validação em homologação.

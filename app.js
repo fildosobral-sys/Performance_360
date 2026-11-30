@@ -53,7 +53,8 @@ const repairText = value => decodeBrokenUtf8_(decodeBrokenUtf8_(String(value ?? 
   .replaceAll("âœ…","✅").replaceAll("âœ“","✓").replaceAll("âœ”","✓")
   .replaceAll("â†—","↗").replaceAll("â†’","→").replaceAll("â†‘","↑").replaceAll("â†","↗").replaceAll("â‹®","⋮")
   .replace(/Ã°Å¸\S*/g,"").replace(/Ã¢Å“\S*/g,"").replace(/Ã¢Å¡\S*/g,"");
-const esc = value => repairText(value).replace(/[&<>"']/g, char => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#039;" }[char]));
+const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#039;" }[char]));
+const esc = value => escapeHtml(repairText(value));
 const scoreText = value => Number(value || 0).toFixed(1).replace(".", ",");
 const pointsText = value => {
   const text = Number(value || 0).toFixed(2).replace(".", ",");
@@ -72,6 +73,7 @@ function repairVisibleText(root = document.body){
   const nodes = [];
   while(walker.nextNode()) nodes.push(walker.currentNode);
   nodes.forEach(node => {
+    if(node.parentElement?.closest("[data-verbatim]")) return;
     const next = repairText(node.nodeValue);
     if(next !== node.nodeValue) node.nodeValue = next;
   });
@@ -88,6 +90,7 @@ function startTextRepairObserver(){
     records.forEach(record => {
       record.addedNodes.forEach(node => {
         if(node.nodeType === Node.TEXT_NODE){
+          if(node.parentElement?.closest("[data-verbatim]")) return;
           const next = repairText(node.nodeValue);
           if(next !== node.nodeValue) node.nodeValue = next;
         }else if(node.nodeType === Node.ELEMENT_NODE){
@@ -1115,7 +1118,34 @@ async function saveEmployee(event){
   renderAll();
 }
 
+const evaluationCommentIds = [
+  "evalPositive", "evalGeneralNote", "evalNextStep", "evalNextStepOwner", "evalNextStepDue", "evalJustification"
+];
+
+function evaluationHasChanges(saved){
+  const fields = ["positive", "generalNote", "nextStep", "nextStepOwner", "nextStepDue", "justification"];
+  return evaluationCommentIds.some((id, index) => $(id).value !== String(saved?.[fields[index]] || ""))
+    || (saved ? JSON.stringify(currentEval.occurrences) !== JSON.stringify(saved.occurrences || {})
+      : Object.keys(currentEval.occurrences).length > 0)
+    || (saved ? $("evalEmployee").value !== saved.employeeId : false)
+    || $("evalManager").value !== (saved?.manager || "Gestor")
+    || $("evalDate").value !== (saved?.date || todayISO())
+    || $("evalMonth").value !== (saved?.month || monthISO());
+}
+
+function renderEvaluationContext(){
+  const saved = currentEval.id ? state.evaluations.find(item => item.id === currentEval.id) : null;
+  const changed = evaluationHasChanges(saved);
+  $("evalBranchLabel").textContent = state.activeBranchName || "—";
+  $("evalMonthLabel").textContent = monthLabel($("evalMonth").value) || "—";
+  const status = $("evalDraftStatus");
+  const label = changed ? "Rascunho não salvo" : saved ? "Editando avaliação salva" : "Nova avaliação";
+  if(status.textContent !== label) status.textContent = label;
+  status.classList.toggle("is-draft", changed);
+}
+
 function renderSelectedEmployee(){
+  renderEvaluationContext();
   const employee = employeeById(currentEval.employeeId || $("evalEmployee").value);
   $("selectedEmployeeCard").innerHTML = employee ? `
     <img src="${esc(employee.photo || defaultPhoto)}" alt="">
@@ -1222,6 +1252,8 @@ function refreshScore(){
   pill.textContent = `Nota ${scoreText(score)}`;
   pill.title = `${checked} ocorrÃƒÂªncia(s) marcada(s) em ${total} critÃƒÂ©rios ativos`;
   pill.className = `score-pill ${scoreClass(score)}`;
+  $("evalOccurrenceCount").textContent = `${checked} ${checked === 1 ? "marcada" : "marcadas"}`;
+  renderEvaluationContext();
   document.documentElement.style.setProperty("--eval-progress", `${Math.min(100, Math.round((checked / total) * 100))}%`);
 }
 
@@ -1309,18 +1341,19 @@ function fillFeedbackFields(){
   $("evalNextStepOwner").value = currentEval.nextStepOwner;
   $("evalNextStepDue").value = currentEval.nextStepDue;
   $("evalJustification").value = currentEval.justification;
+  $("evalJustificationDetails").open = Boolean(currentEval.justification);
 }
 
 function collectEvaluation(){
   currentEval.manager = $("evalManager").value.trim() || "Gestor";
   currentEval.date = $("evalDate").value;
   currentEval.month = $("evalMonth").value;
-  currentEval.positive = upperText($("evalPositive").value);
-  currentEval.generalNote = upperText($("evalGeneralNote").value);
-  currentEval.nextStep = $("evalNextStep").value.trim();
-  currentEval.nextStepOwner = $("evalNextStepOwner").value.trim();
+  currentEval.positive = $("evalPositive").value;
+  currentEval.generalNote = $("evalGeneralNote").value;
+  currentEval.nextStep = $("evalNextStep").value;
+  currentEval.nextStepOwner = $("evalNextStepOwner").value;
   currentEval.nextStepDue = $("evalNextStepDue").value;
-  currentEval.justification = upperText($("evalJustification").value);
+  currentEval.justification = $("evalJustification").value;
   const employee = employeeById(currentEval.employeeId);
   return {
     id:currentEval.id || uid("eval"),
@@ -1350,7 +1383,7 @@ function saveEvaluation(){
   const data = collectEvaluation();
   const editingExisting = Boolean(currentEval.id);
   if(editingExisting){
-    state.evaluations = state.evaluations.map(item => item.id === data.id ? {...item, ...data, editAudit:[...(item.editAudit || []), {at:new Date().toISOString(), manager:data.manager, action:"AvaliaÃƒÂ§ÃƒÂ£o editada"}]} : item);
+    state.evaluations = state.evaluations.map(item => item.id === data.id ? {...item, ...data, ...(item.nextStep !== data.nextStep ? {pdiTracking:undefined} : {}), editAudit:[...(item.editAudit || []), {at:new Date().toISOString(), manager:data.manager, action:"AvaliaÃƒÂ§ÃƒÂ£o editada"}]} : item);
   }else{
     state.evaluations.push(data);
   }
@@ -1368,12 +1401,83 @@ function saveEvaluation(){
   window.scrollTo({top:0, behavior:"auto"});
 }
 
+function evaluationIsNewer(candidate, past){
+  return !past || String(candidate.date || "").localeCompare(String(past.date || "")) > 0 ||
+    (candidate.date === past.date && String(candidate.createdAt || "") > String(past.createdAt || ""));
+}
+
+function monthlyEvaluationScores(sector, period, limit){
+  const byMonth = new Map();
+  for(const evaluation of state.evaluations){
+    const month = evaluation.month;
+    if(!/^\d{4}-\d{2}$/.test(month) || month > period ||
+      (sector && evaluation.employeeSnapshot?.sector !== sector)) continue;
+    if(!byMonth.has(month)) byMonth.set(month, new Map());
+    const rows = byMonth.get(month);
+    if(evaluationIsNewer(evaluation, rows.get(evaluation.employeeId))) rows.set(evaluation.employeeId, evaluation);
+  }
+  return [...byMonth].sort(([a],[b]) => a.localeCompare(b)).slice(-limit)
+    .map(([month, rows]) => [month, avg([...rows.values()].map(item => item.score))]);
+}
+
+function renderExecutiveDashboard(sector){
+  const monthInput = $("executiveMonth");
+  if(!monthInput.value) monthInput.value = monthISO();
+  const period = monthInput.value;
+  const staff = state.employees.filter(employee => employee.active && (!sector || employee.sector === sector));
+  const staffIds = new Set(staff.map(employee => employee.id));
+  const tracking = state.evaluations.filter(evaluation =>
+    staffIds.has(evaluation.employeeId) && evaluation.month <= period && evaluation.nextStep?.trim());
+  const assessed = new Set(state.evaluations.filter(evaluation => evaluation.month === period).map(evaluation => evaluation.employeeId));
+  const pending = staff.filter(employee => !assessed.has(employee.id));
+  $("executiveBranch").textContent = [state.activeBranchName, sector].filter(Boolean).join(" · ");
+  $("executivePending").textContent = pending.length;
+  $("executiveCoverage").textContent = staff.length
+    ? `${staff.length - pending.length} de ${staff.length} ativos avaliados em ${monthLabel(period)}.`
+    : "Sem colaboradores ativos neste escopo.";
+  $("executivePendingList").innerHTML = pending.slice(0,4).map(employee =>
+    `<li><button class="executive-link" type="button" data-executive-employee="${escapeHtml(employee.id)}">${esc(employee.name)}</button></li>`
+  ).join("") + (pending.length > 4 ? `<li>Mais ${pending.length - 4} no período</li>` : "");
+  const points = monthlyEvaluationScores(sector, period, 4);
+  $("executiveTrend").innerHTML = points.length ? points.map(([month, score]) =>
+    `<li><span>${esc(monthLabel(month))}</span><strong>${scoreText(score)}</strong></li>`
+  ).join("") : "<li>Sem avaliações até o período escolhido.</li>";
+
+  const tracked = tracking.filter(evaluation => evaluation.pdiTracking?.status === "open" || evaluation.pdiTracking?.status === "done");
+  const knownDue = tracked.filter(evaluation => /^\d{4}-\d{2}-\d{2}$/.test(evaluation.nextStepDue || ""));
+  const today = todayISO();
+  const overdue = knownDue.filter(evaluation => evaluation.pdiTracking.status === "open" && evaluation.nextStepDue < today)
+    .sort((a,b) => a.nextStepDue.localeCompare(b.nextStepDue));
+  $("executiveOverdue").textContent = knownDue.length ? overdue.length : "—";
+  const untracked = tracking.length - knownDue.length;
+  $("executiveTracking").textContent = knownDue.length
+    ? (untracked ? `${untracked} sem prazo ou status, fora da contagem.` : "Ações em aberto com prazo vencido.")
+    : "Sem ações com prazo e status registrados.";
+  $("executiveOverdueList").innerHTML = overdue.slice(0,4).map(evaluation =>
+    `<li><button class="executive-link" type="button" data-executive-pdi="${escapeHtml(evaluation.id)}">${esc(evaluation.employeeSnapshot?.name || "Colaborador")}</button><small>${dateText(evaluation.nextStepDue)}</small></li>`
+  ).join("") + (overdue.length > 4 ? `<li>Mais ${overdue.length - 4} em atraso</li>` : "");
+}
+
+function updatePdiTracking(id, status){
+  if(!["open", "done"].includes(status)) return;
+  const item = state.evaluations.find(evaluation => evaluation.id === id);
+  if(!item?.nextStep?.trim()) return;
+  if(item.pdiTracking?.status === status) return;
+  const pdiTracking = {status, updatedAt:new Date().toISOString()};
+  const evaluations = state.evaluations.map(evaluation => evaluation === item ? {...item, pdiTracking} : evaluation);
+  if(!persistState({...state, evaluations})) return;
+  $("reportEvaluation").value = id;
+  renderSelectedReport();
+  notify(status === "done" ? "Ação concluída no PDI." : "Ação aberta no PDI.");
+}
+
 function renderDashboard(){
   const latestAll = [...latestByEmployee().values()].filter(item => state.employees.some(e => e.id === item.employeeId));
-  const selectedSector = $("dashboardSector").value;
+  const previousSector = $("dashboardSector").value;
   const sectors = [...new Set(state.employees.map(e => e.sector).filter(Boolean))];
   $("dashboardSector").innerHTML = `<option value="">Todos os setores</option>` + sectors.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
-  $("dashboardSector").value = selectedSector;
+  $("dashboardSector").value = sectors.includes(previousSector) ? previousSector : "";
+  const selectedSector = $("dashboardSector").value;
   const filtered = latestAll.filter(item => !selectedSector || item.employeeSnapshot.sector === selectedSector);
   const occurrences = filtered.flatMap(occurrenceList);
   const quantityOccurrences = occurrences.filter(item => Number(item.quantity || 0) > 0);
@@ -1733,7 +1837,12 @@ function reportHtml(type, evaluation){
     const rows = state.evaluations.filter(item => item.employeeId === evaluation.employeeId).sort((a,b)=>a.month.localeCompare(b.month));
     return `<div class="exec-report"><div class="exec-report-top"><div><span>MÃƒâ€°TODO SOBRAL</span><h3>Comparativo entre meses</h3><p>${esc(evaluation.employeeSnapshot.name)} | ${esc(evaluation.employeeSnapshot.sector)}</p></div></div><div class="exec-block"><table class="exec-table"><tr><th>Mes</th><th>Nota</th><th>OcorrÃƒÂªncias</th><th>Quantidade</th><th>Classificacao</th></tr>${rows.map(item => `<tr><td>${esc(item.month)}</td><td>${scoreText(item.score)}</td><td>${occurrenceList(item).length}</td><td>${occurrenceList(item).reduce((sum,o)=>sum+Number(o.quantity || 0),0)}</td><td>${classification(item.score)}</td></tr>`).join("")}</table></div></div>`;
   }
-  const pdi = occs.slice(0,4).map(item => `<tr><td>${esc(item.categoryName)}</td><td>${esc(item.criteriaName)}</td><td>${esc(item.correctiveAction || actionPlanText(item))}</td><td>PrÃƒÂ³ximo ciclo</td><td>Foto, checklist ou validaÃƒÂ§ÃƒÂ£o do gestor.</td></tr>`).join("");
+  const pdi = occs.slice(0,4).map(item => `<li>
+    <div class="report-occurrence-head"><div><span>${esc(item.categoryName)}</span><h5>${esc(item.criteriaName)}</h5></div></div>
+    <dl><div><dt>Ação</dt><dd>${esc(item.correctiveAction || actionPlanText(item))}</dd></div>
+    <div><dt>Prazo</dt><dd>Próximo ciclo</dd></div>
+    <div><dt>Evidência</dt><dd>Foto, checklist ou validação do gestor.</dd></div></dl>
+  </li>`).join("");
   const stats = reportStats(evaluation);
   const attachments = Object.values(evaluation.occurrences || {}).flatMap(occurrence =>
     normalizeEvidenceList(occurrence.evidence).map(item => ({item, url:evidenceUrl(item), criterion:occurrence.criteriaName}))
@@ -1754,22 +1863,42 @@ function reportHtml(type, evaluation){
         <span>NOTA FINAL</span><strong>${scoreText(evaluation.score)}</strong><small>${exec.stars} ${exec.label}</small><p>${esc(feedback)}</p>
       </div>
     </div>
+    <section class="report-feedback" aria-labelledby="reportFeedbackHeading">
+      <h4 id="reportFeedbackHeading">Devolutiva</h4>
+      <div class="report-feedback-grid">
+        <div><h5>Pontos fortes</h5><p class="feedback-text" data-verbatim>${escapeHtml(evaluation.positive || "Sem registro do gestor.")}</p></div>
+        <div><h5>Pontos a desenvolver</h5><p class="feedback-text" data-verbatim>${escapeHtml(evaluation.generalNote || "Sem registro do gestor.")}</p></div>
+        <div class="report-next-step"><h5>Próximo passo</h5>
+          <p class="feedback-text" data-verbatim>${escapeHtml(evaluation.nextStep || "Sem ação combinada.")}</p>
+          <dl class="report-next-meta">
+            ${evaluation.nextStepOwner ? `<div><dt>Responsável</dt><dd data-verbatim>${escapeHtml(evaluation.nextStepOwner)}</dd></div>` : ""}
+            ${evaluation.nextStepDue ? `<div><dt>Prazo</dt><dd>${esc(dateText(evaluation.nextStepDue))}</dd></div>` : ""}
+          </dl>
+          ${evaluation.nextStep?.trim() ? `<div class="pdi-tracking"><span>${evaluation.pdiTracking?.status === "done" ? "Concluída" : evaluation.pdiTracking?.status === "open" ? "Em aberto" : "Status não registrado"}</span>
+            <button class="button secondary no-print" type="button" data-pdi-evaluation="${escapeHtml(evaluation.id)}" data-pdi-status="${evaluation.pdiTracking?.status === "open" ? "done" : "open"}">${evaluation.pdiTracking?.status === "open" ? "Marcar como concluída" : evaluation.pdiTracking?.status === "done" ? "Reabrir ação" : "Acompanhar ação"}</button></div>` : ""}
+        </div>
+      </div>
+    </section>
     <div class="exec-summary">
       ${[["OcorrÃªncias",stats.active.length],["Pontos descontados",pointsText(stats.discount)],["Qtd. registros",stats.totalQuantity],["Resolvidas",stats.resolved],["Pendentes",stats.pending],["Tempo mÃ©dio",stats.avgRegularization]].map(([label,value])=>`<div><span>${label}</span><strong>${value}</strong></div>`).join("")}
     </div>
-    <section class="exec-block"><h4>Resumo Executivo</h4><p>Este relatÃƒÂ³rio consolida desempenho, ocorrÃƒÂªncias, aÃƒÂ§ÃƒÂµes corretivas e oportunidades de evoluÃƒÂ§ÃƒÂ£o do colaborador no perÃƒÂ­odo avaliado.</p></section>
-    <section class="exec-block"><h4>Pontos fortes</h4>
-      ${evaluation.positive ? `<p class="feedback-text">${esc(evaluation.positive)}</p>` : ""}
-      <div class="positive-badges">${positiveCategoryBadges(evaluation).map(item=>`<span>${esc(cleanPositiveBadgeLabel(item))}</span>`).join("") || `<span>Foco total nas oportunidades registradas neste ciclo.</span>`}</div><p class="strong-points-note">${esc(strongPointsMessage(evaluation))}</p></section>
-    <section class="exec-block"><h4>Pontos a desenvolver</h4><p class="feedback-text">${esc(evaluation.generalNote || "Sem pontos registrados pelo gestor.")}</p></section>
-    <section class="exec-block"><h4>Oportunidades de Melhoria</h4><table class="exec-table exec-opportunity-table"><tr><th>Categoria</th><th>CritÃƒÂ©rio</th><th>Qtd</th><th>Status</th><th>AÃƒÂ§ÃƒÂ£o Recomendada</th><th>Feedback</th></tr>${stats.records.map(item => `<tr><td>${esc(item.categoryName)}</td><td>${esc(item.criteriaName)}</td><td>${Number(item.quantity || 0) || "-"}</td><td>${esc(statusShort(item.status))}</td><td>${esc(actionPlanText(item))}</td><td>${esc(directionalOccurrenceFeedback(item, evaluation))}</td></tr>`).join("") || `<tr><td colspan="6">Nenhuma ocorrÃƒÂªncia registrada.</td></tr>`}</table></section>
-    <section class="exec-block"><h4>Justificativa do Colaborador</h4><p>${esc(evaluation.justification || "Sem justificativa registrada.")}</p></section>
+    <section class="exec-block"><h4>Ocorrências</h4>
+      ${stats.records.length ? `<ul class="report-occurrences">${stats.records.map(item => `<li>
+        <div class="report-occurrence-head"><div><span>${esc(item.categoryName)}</span><h5>${esc(item.criteriaName)}</h5></div><span class="evaluation-status">${esc(statusShort(item.status))}</span></div>
+        <dl>
+          ${item.quantity ? `<div><dt>Quantidade</dt><dd>${Number(item.quantity)}</dd></div>` : ""}
+          <div><dt>Ação recomendada</dt><dd>${esc(actionPlanText(item))}</dd></div>
+          <div><dt>Feedback</dt><dd>${esc(directionalOccurrenceFeedback(item, evaluation))}</dd></div>
+        </dl>
+      </li>`).join("")}</ul>` : "<p>Nenhuma ocorrência registrada.</p>"}
+    </section>
+    <section class="exec-block"><h4>Justificativa do colaborador</h4><p class="feedback-text" data-verbatim>${escapeHtml(evaluation.justification || "Sem justificativa registrada.")}</p></section>
     <section class="exec-block"><h4>Plano de desenvolvimento individual (PDI)</h4>
-      <h5>Próximo passo</h5>
-      <p class="feedback-text">${esc(evaluation.nextStep || "Sem ação combinada.")}</p>
-      ${evaluation.nextStepOwner ? `<p><strong>Responsável</strong> · ${esc(evaluation.nextStepOwner)}</p>` : ""}
-      ${evaluation.nextStepDue ? `<p><strong>Prazo</strong> · ${esc(dateText(evaluation.nextStepDue))}</p>` : ""}
-      <table class="exec-table"><tr><th>ÃƒÂrea</th><th>Foco</th><th>AÃƒÂ§ÃƒÂ£o</th><th>Prazo</th><th>EvidÃƒÂªncia</th></tr>${pdi || `<tr><td colspan="5">Manter desempenho e registrar boas prÃƒÂ¡ticas.</td></tr>`}</table></section>
+      ${pdi ? `<ul class="report-occurrences">${pdi}</ul>` : "<p>Manter desempenho e registrar boas práticas.</p>"}
+    </section>
+    <section class="exec-block"><h4>Competências em destaque</h4>
+      <div class="positive-badges">${positiveCategoryBadges(evaluation).map(item=>`<span>${esc(cleanPositiveBadgeLabel(item))}</span>`).join("") || `<span>Foco total nas oportunidades registradas neste ciclo.</span>`}</div><p class="strong-points-note">${esc(strongPointsMessage(evaluation))}</p>
+    </section>
     ${attachments.length ? `<section class="exec-block"><h4>Evidências</h4><ul class="report-evidence">${attachments.map(({item, url, criterion}) => `<li>
       ${url.startsWith("data:image/") ? `<img src="${url}" alt="">` : ""}
       ${esc(criterion || "Ocorrência")} · ${url ? `<a href="${url}" download="${esc(item.name || "evidencia")}">${esc(item.name || item.type)}</a>` : esc(item.name || item.type)}
@@ -2463,8 +2592,61 @@ function roundRect(ctx,x,y,w,h,r,fill,stroke){
   ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); if(fill) ctx.fill(); if(stroke) ctx.stroke();
 }
 
+function keepEvaluationInputVisible(){
+  const viewport = window.visualViewport;
+  if(!viewport) return;
+  let frame;
+  const update = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const input = document.activeElement;
+      if(!window.matchMedia("(max-width: 780px)").matches ||
+        !input?.matches("#view-evaluation.is-active :is(textarea, input:not([type=checkbox]))")) return;
+      const bounds = input.getBoundingClientRect();
+      const top = viewport.offsetTop + document.querySelector(".topbar").getBoundingClientRect().height + 12;
+      const bottom = viewport.offsetTop + viewport.height - 12;
+      if(bounds.top < top || bounds.bottom > bottom){
+        const adjustment = bounds.height > bottom - top || bounds.top < top
+          ? bounds.top - top : bounds.bottom - bottom;
+        window.scrollBy({top:adjustment,behavior:"instant"});
+      }
+    });
+  };
+  $("view-evaluation").addEventListener("focusin", update);
+  viewport.addEventListener("resize", update);
+}
+
 function setupEvents(){
+  keepEvaluationInputVisible();
   document.addEventListener("click", event => {
+    const status = event.target.closest("[data-pdi-evaluation]");
+    if(status){ updatePdiTracking(status.dataset.pdiEvaluation, status.dataset.pdiStatus); return; }
+    const overdue = event.target.closest("[data-executive-pdi]");
+    if(overdue){
+      state.selectedReportId = overdue.dataset.executivePdi;
+      setView("reports");
+      return;
+    }
+    const pending = event.target.closest("[data-executive-employee]");
+    if(pending){
+      if(currentEval.editing && currentEval.employeeId !== pending.dataset.executiveEmployee){
+        setView("evaluation");
+        notify("Conclua ou encerre a avaliação aberta antes de trocar de colaborador.");
+        return;
+      }
+      const select = $("evalEmployee");
+      select.value = pending.dataset.executiveEmployee;
+      switchEvaluationEmployee(select);
+      const period = $("executiveMonth").value;
+      if(!currentEval.editing && !hasEvaluationDraft()){
+        $("evalMonth").value = currentEval.month = period;
+        currentEval.headerEdited = period !== monthISO();
+        renderEvaluationContext();
+      }
+      setView("evaluation");
+      return;
+    }
+
     const chartButton = event.target.closest("[data-open-chart]");
     if(chartButton){ openDashboardChart(chartButton.dataset.openChart); return; }
     const viewButton = event.target.closest("[data-view]");
@@ -2578,7 +2760,7 @@ function setupEvents(){
     if(event.target.matches("[data-check]")){ setOccurrence(event.target.dataset.check, event.target.checked); if(event.target.checked) event.target.closest(".criterion-row").querySelector("[data-note]")?.focus(); }
     if(event.target.id === "evalEmployee") switchEvaluationEmployee(event.target);
     if(event.target.id === "historyEmployee") renderTimeline();
-    if(event.target.id === "dashboardSector") renderDashboard();
+    if(["dashboardSector","executiveMonth"].includes(event.target.id)) renderDashboard();
     if(event.target.id === "reportEvaluation") renderSelectedReport();
     if(event.target.id === "employeePhoto" && event.target.files[0]) previewEmployeePhoto(event.target);
     if(event.target.id === "importBackupInput" && event.target.files[0]) importBackup(event.target.files[0]);
@@ -2586,6 +2768,7 @@ function setupEvents(){
     if(event.target.closest("#view-settings") && event.target.matches("input:not([type=file]), select, textarea")) persistSettingsFromInputs();
   });
   document.addEventListener("input", event => {
+    if(event.target.closest("#view-evaluation") && event.target.matches("input, textarea")) renderEvaluationContext();
     if(event.target.id === "occurrenceQuantity") $("occurrenceSeverity").value = quantitySeverity(event.target.value).label;
     if(event.target.closest("#view-settings") && event.target.matches("input:not([type=file]), select, textarea")) persistSettingsFromInputs();
   });
@@ -2602,11 +2785,14 @@ function setupEvents(){
   $("cancelNoteButton").addEventListener("click", () => $("noteDialog").close());
   $("saveEvalButton").addEventListener("click", saveEvaluation);
   $("clearEvalButton").addEventListener("click", () => {
-    if(!confirm("Limpar o preenchimento atual? A versão salva não será alterada.")) return;
+    const saved = currentEval.id ? state.evaluations.find(item => item.id === currentEval.id) : null;
+    if(evaluationHasChanges(saved) && !confirm("Descartar as alterações não salvas desta avaliação?")) return;
     currentEval = {...emptyEvaluation(), employeeId:currentEval.employeeId};
     renderEmployees();
     fillEvaluationForm();
     renderChecklist();
+    $("evalOptions").open = false;
+    $("evalOptions").querySelector("summary").focus();
   });
   window.addEventListener("beforeunload", event => {
     if(!evaluationDrafts.size && !hasEvaluationDraft()) return;
@@ -2615,8 +2801,22 @@ function setupEvents(){
   });
   $("previewImageButton").addEventListener("click", () => {
     if(!employeeById(currentEval.employeeId)) return alert("Selecione um colaborador.");
+    const draft = collectEvaluation();
+    const details = [
+      ["Pontos fortes", draft.positive],
+      ["Pontos a desenvolver", draft.generalNote],
+      ["Próximo passo", draft.nextStep],
+      ["Responsável", draft.nextStepOwner],
+      ["Prazo", draft.nextStepDue ? dateText(draft.nextStepDue) : ""],
+      ["Justificativa", draft.justification]
+    ].filter(([, value]) => value);
+    const summary = $("draftArtDetails");
+    summary.hidden = !details.length;
+    summary.innerHTML = details.map(([label, value]) =>
+      `<dt><strong>${esc(label)}</strong></dt><dd class="feedback-text" data-verbatim>${escapeHtml(value)}</dd>`
+    ).join("");
     $("draftArtDialog").showModal();
-    void drawShareArt(collectEvaluation(), 1240, 1754, $("draftArtCanvas"));
+    void drawShareArt(draft, 1240, 1754, $("draftArtCanvas"));
   });
   $("weeklyReportButton").addEventListener("click", () => renderSelectedReport("weekly"));
   $("fortnightReportButton").addEventListener("click", () => renderSelectedReport("fortnight"));
@@ -5049,10 +5249,9 @@ else init();
       `<div class="ranking-row">${rowIcon(name)}<div><strong>${esc(name)}</strong><small>Categoria</small></div><strong>${count}</strong></div>`
     ).join('') || `<div class="empty">Sem ocorrÃƒÂªncias.</div>`;
   };
-  window.renderEvolution = function(items){
-    const byMonth={};
-    (items||[]).forEach(e=>{ const k=e.month || (typeof monthISO==='function'?monthISO():new Date().toISOString().slice(0,7)); byMonth[k]=[...(byMonth[k]||[]), Number(e.score)||0]; });
-    const rows=Object.entries(byMonth).slice(-6).map(([m,vals])=>[labelMonth(m), mean(vals)]);
+  window.renderEvolution = function(){
+    const rows = monthlyEvaluationScores(selectedSector(), $("executiveMonth").value, 6)
+      .map(([month, score]) => [labelMonth(month), score]);
     const el=document.getElementById('evolutionCharts'); if(!el) return;
     el.innerHTML = rows.length ? `<div class="bars">${rows.map(([label,value])=>`<div class="bar-row"><span>${esc(label)}</span><div class="bar"><i style="width:${Math.max(0,Math.min(100,value*10))}%"></i></div><strong>${fmt(value)}</strong></div>`).join('')}</div>` : `<div class="empty">Sem evoluÃƒÂ§ÃƒÂ£o registrada.</div>`;
   };
@@ -5075,6 +5274,7 @@ else init();
     const ss=sectors();
     if(sel){ sel.innerHTML = `<option value="">Todos os setores</option>` + ss.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join(''); sel.value = ss.includes(old)?old:''; }
     const s=selectedSector();
+    renderExecutiveDashboard(s);
     const latest=latestRobust();
     const filteredEmployees=(state.employees||[]).filter(e=>!s || e.sector===s);
     const filteredEvals=evalsBySector();
@@ -5123,8 +5323,9 @@ else init();
       return {title:'Ranking por categoria', metric:'OcorrÃƒÂªncias', rows:Object.entries(groups).map(([label,value])=>({label,value,text:String(value),icon:icon(label),sub:'Categoria'})).sort((a,b)=>b.value-a.value)};
     }
     if(type==='evolution'){
-      const byMonth={}; latest.forEach(e=>{ const k=e.month || (typeof monthISO==='function'?monthISO():new Date().toISOString().slice(0,7)); byMonth[k]=[...(byMonth[k]||[]), Number(e.score)||0]; });
-      return {title:'EvoluÃƒÂ§ÃƒÂ£o mensal', metric:'Nota', rows:Object.entries(byMonth).slice(-12).map(([m,vals])=>({label:labelMonth(m), value:mean(vals), text:fmt(mean(vals)), icon:'', sub:'MÃƒÂ©dia mensal'}))};
+      const rows = monthlyEvaluationScores(selectedSector(), $("executiveMonth").value, 12)
+        .map(([month, score]) => ({label:labelMonth(month), value:score, text:fmt(score), icon:'', sub:'Média mensal'}));
+      return {title:'Evolução mensal', metric:'Nota', rows};
     }
     const groups={}; occs(latest).forEach(o=>{ const k=o.criteriaName||'OcorrÃƒÂªncia'; groups[k]=groups[k]||{count:0,quantity:0}; groups[k].count++; groups[k].quantity += Number(o.quantity||0); });
     return {title:'Principais ocorrÃƒÂªncias', metric:'Registros', rows:Object.entries(groups).map(([label,d])=>({label,value:d.count,text:String(d.count),icon:icon(label),sub:`Qtd. informada: ${d.quantity}`})).sort((a,b)=>b.value-a.value).slice(0,30)};
@@ -8090,6 +8291,7 @@ else init();
   function fixFormValues(root = document){
     const fields = root.querySelectorAll?.("input:not([type='file']):not([type='date']):not([type='number']), textarea, option") || [];
     fields.forEach(el => {
+      if(el.hasAttribute("data-verbatim")) return;
       if(el.tagName === "OPTION"){
         const nextText = clean(el.textContent);
         if(nextText !== el.textContent) el.textContent = nextText;
@@ -8151,6 +8353,8 @@ document.addEventListener("click", () => setTimeout(() => polish(), 0), true);
     return typeof repairText === "function" ? repairText(value) : String(value ?? "");
   }
 
+  const verbatimFields = new Set(["positive", "generalNote", "nextStep", "nextStepOwner", "justification"]);
+
   function cleanDeep(value, seen = new WeakSet()){
     if(canCleanText(value)) return cleanText(value);
     if(!value || typeof value !== "object") return value;
@@ -8163,6 +8367,7 @@ document.addEventListener("click", () => setTimeout(() => polish(), 0), true);
     }
 
     Object.keys(value).forEach(key => {
+      if(verbatimFields.has(key)) return;
       if(key.toLowerCase().includes("photo") || key.toLowerCase().includes("image") || key.toLowerCase().includes("audio") || key.toLowerCase().includes("video")){
         if(typeof value[key] === "string" && value[key].startsWith("data:")) return;
       }
@@ -8182,6 +8387,7 @@ document.addEventListener("click", () => setTimeout(() => polish(), 0), true);
 
     const doc = root?.ownerDocument || document;
     doc.querySelectorAll?.("input:not([type='file']):not([type='date']):not([type='number']), textarea, option").forEach(el => {
+      if(el.hasAttribute("data-verbatim")) return;
       if(el.tagName === "OPTION"){
         const next = cleanText(el.textContent);
         if(next !== el.textContent) el.textContent = next;
@@ -8317,6 +8523,7 @@ function resetBranchViews(){
   $("noteDialog").close();
   fillFeedbackFields();
   clearEmployeeForm();
+  $("dashboardSector").value = "";
   $("historyEmployee").value = "";
   $("reportEvaluation").value = "";
   $("reportOutput").innerHTML = "";

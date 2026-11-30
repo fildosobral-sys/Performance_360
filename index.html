@@ -17,8 +17,8 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Performance Individual 360</title>
-    <link rel="stylesheet" href="styles.css?v=piloto-loja-28">
-<script src="app.js?v=protecao-avaliacoes-1" defer></script>
+    <link rel="stylesheet" href="styles.css?v=executivo-1">
+<script src="app.js?v=executivo-1" defer></script>
 </head>
 <body>
   <header class="topbar no-print">
@@ -69,10 +69,23 @@
         <div class="view-head">
           <div>
             <span class="eyebrow">Visão geral</span>
-            <h2>Dashboard</h2>
+            <h2>Painel de acompanhamento</h2>
           </div>
           <select id="dashboardSector"></select>
         </div>
+        <section class="executive-overview" aria-labelledby="executiveHeading">
+          <div class="executive-heading">
+            <div><h3 id="executiveHeading">O que pede atenção</h3><p id="executiveBranch"></p></div>
+            <label>Período<input id="executiveMonth" type="month"></label>
+          </div>
+          <div class="executive-metrics">
+            <article class="panel executive-metric"><h4>Avaliações pendentes</h4><strong id="executivePending"></strong><p id="executiveCoverage"></p><ul id="executivePendingList"></ul></article>
+            <article class="panel executive-metric"><h4>Evolução mensal</h4><ul id="executiveTrend"></ul><p>Média da última avaliação de cada pessoa no mês.</p></article>
+            <article class="panel executive-metric"><h4>Ações de desenvolvimento em atraso</h4><strong id="executiveOverdue"></strong><p id="executiveTracking"></p><ul id="executiveOverdueList"></ul></article>
+          </div>
+        </section>
+        <details class="dashboard-details">
+          <summary>Indicadores, rankings e ocorrências</summary>
         <div class="kpi-grid" id="dashboardKpis"></div>
         <div class="split-grid">
           <article class="panel"><h3>Ranking geral</h3><div id="rankingGeneral"></div></article>
@@ -80,12 +93,13 @@
         </div>
         <div class="split-grid">
           <article class="panel"><h3>Ranking por categoria</h3><div id="rankingCategory"></div></article>
-          <article class="panel"><h3>Evolução semanal e mensal</h3><div id="evolutionCharts"></div></article>
+          <article class="panel"><h3>Evolução mensal</h3><div id="evolutionCharts"></div></article>
         </div>
         <div class="split-grid">
           <article class="panel"><h3>Principais ocorrências</h3><div id="topOccurrences"></div></article>
           <article class="panel"><h3>Maiores evoluções</h3><div id="topEvolution"></div></article>
         </div>
+        </details>
       </section>
 
       <section class="view" id="view-employees">
@@ -121,36 +135,59 @@
           </div>
           <div class="score-pill" id="currentScorePill">Nota 10,0</div>
         </div>
-        <section class="panel">
-          <div class="field-grid four">
-            <label>Colaborador<select id="evalEmployee"></select></label>
-            <label>Gestor responsável<input id="evalManager" value="Gestor"></label>
-            <label>Data<input id="evalDate" type="date"></label>
-            <label>Mês de referência<input id="evalMonth" type="month"></label>
+        <section class="panel evaluation-context" aria-label="Contexto da avaliação">
+          <div class="evaluation-context-head">
+            <div id="selectedEmployeeCard" class="selected-person"></div>
+            <span id="evalDraftStatus" class="evaluation-status" role="status"></span>
           </div>
-          <div id="selectedEmployeeCard" class="selected-person"></div>
+          <dl class="evaluation-meta">
+            <div><dt>Filial</dt><dd id="evalBranchLabel"></dd></div>
+            <div><dt>Mês de referência</dt><dd id="evalMonthLabel"></dd></div>
+          </dl>
+          <details class="evaluation-details">
+            <summary>Colaborador, gestor e período</summary>
+            <div class="field-grid four">
+              <label>Colaborador<select id="evalEmployee"></select></label>
+              <label>Gestor responsável<input id="evalManager" value="Gestor"></label>
+              <label>Data<input id="evalDate" type="date"></label>
+              <label>Mês de referência<input id="evalMonth" type="month"></label>
+            </div>
+          </details>
+          <nav class="evaluation-jumps" aria-label="Seções da avaliação">
+            <a href="#evalChecklistTitle">Checklist</a>
+            <a href="#evalFeedbackTitle">Devolutiva</a>
+          </nav>
+          <details id="evalOptions" class="evaluation-options">
+            <summary>Mais opções</summary>
+            <button class="button secondary" id="clearEvalButton" type="button">Limpar avaliação atual</button>
+          </details>
         </section>
-        <section class="panel evaluation-feedback">
-          <h3>Feedback da avaliação</h3>
-          <div class="field-grid">
-            <label>Pontos fortes<textarea id="evalPositive" placeholder="O que vale reconhecer e manter?"></textarea></label>
-            <label>Pontos a desenvolver<textarea id="evalGeneralNote" placeholder="O que precisa melhorar?"></textarea></label>
+        <section class="evaluation-checklist" aria-labelledby="evalChecklistTitle">
+          <div class="evaluation-section-head">
+            <h3 id="evalChecklistTitle">Checklist de ocorrências</h3>
+            <span id="evalOccurrenceCount"></span>
           </div>
-          <label>Próximo passo<textarea id="evalNextStep" placeholder="Qual ação foi combinada?"></textarea></label>
+          <div class="checklist-shell" id="checklist"></div>
+        </section>
+        <section class="panel evaluation-feedback" aria-labelledby="evalFeedbackTitle">
+          <h3 id="evalFeedbackTitle">Devolutiva</h3>
           <div class="field-grid">
-            <label>Responsável (opcional)<input id="evalNextStepOwner"></label>
+            <label>Pontos fortes<textarea id="evalPositive" data-verbatim placeholder="O que vale reconhecer e manter?"></textarea></label>
+            <label>Pontos a desenvolver<textarea id="evalGeneralNote" data-verbatim placeholder="O que precisa melhorar?"></textarea></label>
+          </div>
+          <label>Próximo passo<textarea id="evalNextStep" data-verbatim placeholder="Qual ação foi combinada?"></textarea></label>
+          <div class="field-grid">
+            <label>Responsável (opcional)<input id="evalNextStepOwner" data-verbatim></label>
             <label>Prazo (opcional)<input id="evalNextStepDue" type="date"></label>
           </div>
-        </section>
-        <section class="checklist-shell" id="checklist"></section>
-        <section class="panel">
-          <h3>Contestação</h3>
-          <label>Justificativa do colaborador<textarea id="evalJustification"></textarea></label>
+          <details id="evalJustificationDetails" class="evaluation-details">
+            <summary>Contestação</summary>
+            <label>Justificativa do colaborador<textarea id="evalJustification" data-verbatim></textarea></label>
+          </details>
         </section>
         <div class="sticky-actions no-print">
-          <button class="button secondary" id="clearEvalButton" type="button">Limpar</button>
           <button class="button secondary" id="previewImageButton" type="button">Prévia da arte</button>
-          <button class="button primary" id="saveEvalButton" type="button">Salvar avaliacao</button>
+          <button class="button primary" id="saveEvalButton" type="button">Salvar avaliação</button>
         </div>
       </section>
 
@@ -217,6 +254,14 @@
           <div class="view-head compact"><div><h3>Categorias e criterios</h3><p class="helper-text">Os descontos sao recalculados automaticamente para que todos os criterios ativos somem a nota inicial.</p></div><button class="button secondary" id="addCategoryButton" type="button">Nova categoria</button></div>
           <div id="criteriaAdmin"></div>
         </section>
+        <section class="panel integration-panel" aria-labelledby="integrationsTitle">
+          <h3 id="integrationsTitle">Integrações</h3>
+          <div class="integration-row">
+            <strong>On The Job</strong>
+            <span class="evaluation-status">Desativado</span>
+          </div>
+          <p class="helper-text">Avaliações, devolutivas e PDI funcionam na base local. A conexão depende de autorização em uma etapa futura.</p>
+        </section>
         <section class="panel">
           <h3>Armazenamento e backup</h3>
           <p>Filiais, colaboradores, avaliações e evidências ficam no armazenamento local deste navegador. A base é independente em cada navegador, perfil e endereço do site. A sincronização com o Google Sheets está desativada.</p>
@@ -238,6 +283,7 @@
     <h3 id="draftArtTitle">Prévia da arte · Rascunho</h3>
     <p>Esta prévia não salva a avaliação.</p>
     <form method="dialog"><button class="button secondary" type="submit">Fechar prévia</button></form>
+    <dl id="draftArtDetails" hidden></dl>
     <canvas id="draftArtCanvas" style="display:block;width:100%;height:auto;margin-top:12px"></canvas>
   </dialog>
 

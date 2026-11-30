@@ -18,7 +18,7 @@
   <meta http-equiv="Expires" content="0">
   <title>Performance Individual 360</title>
     <link rel="stylesheet" href="styles.css?v=piloto-loja-28">
-<script src="app.js?v=piloto-loja-28" defer></script>
+<script src="app.js?v=protecao-avaliacoes-1" defer></script>
 </head>
 <body>
   <header class="topbar no-print">
@@ -233,6 +233,13 @@
   <footer class="app-signature" aria-label="Assinatura">
     <span>Developed by Fildo Sobral</span>
   </footer>
+
+  <dialog id="draftArtDialog" aria-labelledby="draftArtTitle" style="width:min(640px,92vw);max-height:88vh">
+    <h3 id="draftArtTitle">Prévia da arte · Rascunho</h3>
+    <p>Esta prévia não salva a avaliação.</p>
+    <form method="dialog"><button class="button secondary" type="submit">Fechar prévia</button></form>
+    <canvas id="draftArtCanvas" style="display:block;width:100%;height:auto;margin-top:12px"></canvas>
+  </dialog>
 
   <dialog id="noteDialog">
     <form method="dialog" id="noteForm">

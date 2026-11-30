@@ -7,7 +7,8 @@ const MAX_OCCURRENCE_UPLOAD_BYTES = 1024 * 1024;
 const $ = id => document.getElementById(id);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const uid = prefix => `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
-const todayISO = () => new Date().toISOString().slice(0,10);
+const todayISO = (date = new Date()) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+  .map((part, index) => String(part).padStart(index ? 2 : 4, "0")).join("-");
 const monthISO = () => todayISO().slice(0,7);
 function decodeBrokenUtf8_(value){
   const text = String(value ?? "");
@@ -374,8 +375,10 @@ let committedState;
 let unreadableState = false;
 let state = loadState();
 let currentEval = emptyEvaluation();
+const evaluationDrafts = new Map();
 let editingNoteKey = "";
 let pendingEvidenceRemovals = new Set();
+let noteDialogSession = 0;
 
 function createBranch(name, data = {employees:[], evaluations:[]}){
   return {id:uid("filial"), name, data};
@@ -969,8 +972,71 @@ function notify(message){
   window.__toastTimer = setTimeout(closeToast, 1800);
 }
 
+function draftKey(branchId, employeeId){
+  return JSON.stringify([branchId, employeeId]);
+}
+
+function hasEvaluationDraft(){
+  return Boolean(currentEval.employeeId && (
+    currentEval.editing || Object.keys(currentEval.occurrences).length
+    || ["evalPositive", "evalGeneralNote", "evalNextStep", "evalNextStepOwner", "evalNextStepDue", "evalJustification"]
+      .some(id => $(id).value.trim())
+    || currentEval.headerEdited
+  ));
+}
+
+function rememberEvaluationDraft(){
+  if(!hasEvaluationDraft()) return false;
+  const employeeId = currentEval.employeeId;
+  // A troca de pessoa já alterou o select; não use seu novo valor como dono do rascunho.
+  evaluationDrafts.set(draftKey(state.activeBranchId, employeeId), {
+    ...currentEval,
+    manager:$("evalManager").value,
+    date:$("evalDate").value,
+    month:$("evalMonth").value,
+    positive:$("evalPositive").value,
+    generalNote:$("evalGeneralNote").value,
+    nextStep:$("evalNextStep").value,
+    nextStepOwner:$("evalNextStepOwner").value,
+    nextStepDue:$("evalNextStepDue").value,
+    justification:$("evalJustification").value
+  });
+  return true;
+}
+
+function fillEvaluationForm(){
+  $("evalEmployee").value = currentEval.employeeId;
+  $("evalEmployee").disabled = currentEval.editing;
+  $("evalManager").value = currentEval.manager;
+  $("evalDate").value = currentEval.date;
+  $("evalMonth").value = currentEval.month;
+  fillFeedbackFields();
+}
+
+function openEmployeeDraft(employeeId){
+  const key = draftKey(state.activeBranchId, employeeId);
+  currentEval = evaluationDrafts.get(key) || {...emptyEvaluation(), employeeId};
+  evaluationDrafts.delete(key);
+  fillEvaluationForm();
+  syncCurrentEvaluationWeights();
+}
+
+function switchEvaluationEmployee(select){
+  if(currentEval.editing){
+    select.value = currentEval.employeeId;
+    return;
+  }
+  if(select.value === currentEval.employeeId) return;
+  const employeeId = select.value;
+  const kept = rememberEvaluationDraft();
+  openEmployeeDraft(employeeId);
+  renderSelectedEmployee();
+  renderChecklist();
+  if(kept) notify("Rascunho mantido nesta aba. Volte ao colaborador para retomá-lo.");
+}
+
 function renderEmployees(){
-  $("evalEmployee").innerHTML = state.employees.filter(e => e.active).map(e => `<option value="${e.id}">${esc(e.name)} - ${esc(e.sector)}</option>`).join("");
+  $("evalEmployee").innerHTML = state.employees.filter(e => e.active || (currentEval.editing && e.id === currentEval.employeeId)).map(e => `<option value="${e.id}">${esc(e.name)} - ${esc(e.sector)}</option>`).join("");
   $("historyEmployee").innerHTML = `<option value="">Todos os colaboradores</option>` + state.employees.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join("");
   const latestMap = latestByEmployee();
   $("employeeList").innerHTML = state.employees.map(employee => {
@@ -992,8 +1058,13 @@ function renderEmployees(){
       </div>
     </article>`}).join("") || `<div class="empty empty-action"><strong>Nenhum colaborador cadastrado.</strong><span>Cadastre o primeiro colaborador para liberar avaliacoes, historico e relatorios.</span><button class="button primary" data-view="employees" type="button">Cadastrar colaborador</button></div>`;
   const select = $("evalEmployee");
-  if([...select.options].some(option => option.value === currentEval.employeeId)) select.value = currentEval.employeeId;
-  currentEval.employeeId = select.value;
+  const available = [...select.options].some(option => option.value === currentEval.employeeId);
+  if(!available && currentEval.employeeId) rememberEvaluationDraft();
+  if(!available) openEmployeeDraft(select.value);
+  else{
+    select.value = currentEval.employeeId;
+    select.disabled = currentEval.editing;
+  }
   renderSelectedEmployee();
 }
 
@@ -1172,9 +1243,11 @@ function renderNoteEvidence(occurrence){
 
 async function saveNote(event){
   event.preventDefault();
-  const occurrence = currentEval.occurrences[editingNoteKey];
+  const criteriaId = editingNoteKey;
+  const evaluation = currentEval;
+  const session = noteDialogSession;
   const dialog = $("noteDialog");
-  if(!occurrence) return dialog.close();
+  if(!activeCriteria().some(criteria => criteria.id === criteriaId)) return dialog.close();
   const button = event.currentTarget.querySelector("button[type=submit]");
   if(button.disabled) return;
   const files = [
@@ -1198,7 +1271,10 @@ async function saveNote(event){
   }finally{
     button.disabled = false;
   }
-  if(!dialog.open || currentEval.occurrences[editingNoteKey] !== occurrence) return;
+  if(!dialog.open || currentEval !== evaluation || editingNoteKey !== criteriaId || session !== noteDialogSession) return;
+  if(!activeCriteria().some(criteria => criteria.id === criteriaId)) return dialog.close();
+  setOccurrence(criteriaId, true);
+  const occurrence = currentEval.occurrences[criteriaId];
   occurrence.note = upperText($("noteText").value);
   occurrence.quantity = Math.max(0, Math.floor(Number($("occurrenceQuantity").value || 0)));
   occurrence.severity = quantitySeverity(occurrence.quantity).short;
@@ -1236,7 +1312,6 @@ function fillFeedbackFields(){
 }
 
 function collectEvaluation(){
-  currentEval.employeeId = $("evalEmployee").value;
   currentEval.manager = $("evalManager").value.trim() || "Gestor";
   currentEval.date = $("evalDate").value;
   currentEval.month = $("evalMonth").value;
@@ -1269,7 +1344,9 @@ function collectEvaluation(){
 }
 
 function saveEvaluation(){
-  if(!$("evalEmployee").value) return alert("Selecione um colaborador.");
+  if(!employeeById(currentEval.employeeId) || $("evalEmployee").value !== currentEval.employeeId) return alert("Selecione um colaborador.");
+  if(currentEval.editing && !state.evaluations.some(item => item.id === currentEval.id && item.employeeId === currentEval.employeeId))
+    return alert("Esta avaliação não está mais disponível para edição.");
   const data = collectEvaluation();
   const editingExisting = Boolean(currentEval.id);
   if(editingExisting){
@@ -1281,7 +1358,7 @@ function saveEvaluation(){
   if(!saveState()) return;
   currentEval = emptyEvaluation();
   currentEval.employeeId = data.employeeId;
-  fillFeedbackFields();
+  fillEvaluationForm();
   renderAll();
   setView("reports");
   renderReportSelectors();
@@ -1801,10 +1878,10 @@ function loadImage(src){
   return promise;
 }
 
-let artRenderId = 0;
-async function drawShareArt(evaluation, width=1240, height=1754){
-  const renderId = ++artRenderId;
-  const canvas = $("shareCanvas");
+const artRenders = new WeakMap();
+async function drawShareArt(evaluation, width=1240, height=1754, canvas=$("shareCanvas")){
+  const renderId = Symbol();
+  artRenders.set(canvas, renderId);
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
@@ -1864,7 +1941,7 @@ async function drawShareArt(evaluation, width=1240, height=1754){
   const employeeImg = await loadImage(evaluation.employeeSnapshot.photo || defaultPhoto);
   const logoZenirImg = await loadImage(zenirLogo);
   const logoFocoImg = await loadImage(focoLogo);
-  if(renderId !== artRenderId) return;
+  if(artRenders.get(canvas) !== renderId) return;
   const photoEvidence = [];
   for(const item of stats.records){
     for(const ev of normalizeEvidenceList(item.evidence)){
@@ -1993,7 +2070,7 @@ async function drawShareArt(evaluation, width=1240, height=1754){
     setFont(900,22,"#101827"); ctx.fillText("EvidÃªncias fotogrÃ¡ficas", sx(78), sx(y+42));
     for(let i=0;i<thumbs.length;i++){
       const evImg = await loadImage(thumbs[i].data);
-      if(renderId !== artRenderId) return;
+      if(artRenders.get(canvas) !== renderId) return;
       const col = i % 6;
       const row = Math.floor(i / 6);
       const tx = 78 + col * 178;
@@ -2151,6 +2228,7 @@ async function importBackup(file){
 Isso substitui a base deste navegador. Se precisar guardá-la, cancele e exporte o backup atual primeiro.`)) return;
   if(!persistState(next, {replaceUnreadable:true})) return;
   rebalanceCriteriaPoints();
+  evaluationDrafts.clear();
   resetBranchViews();
   notify("Backup restaurado neste navegador.");
 }
@@ -2163,13 +2241,16 @@ function clearPlatformData(){
     localStorage.removeItem(`${STORAGE_KEY}_lastSafeCopy`);
   }catch(error){ console.warn(error); }
   rebalanceCriteriaPoints();
+  evaluationDrafts.clear();
   resetBranchViews();
   notify("Dados locais apagados.");
 }
 
 function editEvaluation(evaluationId){
   const evaluation = state.evaluations.find(item => item.id === evaluationId);
-  if(!evaluation) return alert("AvaliaÃƒÂ§ÃƒÂ£o nÃƒÂ£o encontrada.");
+  if(!evaluation) return alert("Avaliação não encontrada.");
+  if(currentEval.id === evaluationId){ setView("evaluation"); return; }
+  if(hasEvaluationDraft() && !confirm("Abrir esta avaliação e descartar o preenchimento atual?")) return;
   currentEval = {
     id:evaluation.id,
     editing:true,
@@ -2186,11 +2267,8 @@ function editEvaluation(evaluationId){
     nextStepDue:evaluation.nextStepDue || "",
     justification:evaluation.justification || ""
   };
-  $("evalEmployee").value = currentEval.employeeId;
-  $("evalManager").value = currentEval.manager;
-  $("evalDate").value = currentEval.date;
-  $("evalMonth").value = currentEval.month;
-  fillFeedbackFields();
+  renderEmployees();
+  fillEvaluationForm();
   setView("evaluation");
   renderSelectedEmployee();
   renderChecklist();
@@ -2425,7 +2503,11 @@ function setupEvents(){
       const employeeId = del.dataset.deleteEmployee;
       state.employees = state.employees.filter(e => e.id !== employeeId);
       state.evaluations = state.evaluations.filter(e => e.employeeId !== employeeId);
-      if(currentEval.employeeId === employeeId) currentEval = emptyEvaluation();
+      if(currentEval.employeeId === employeeId){
+        currentEval = emptyEvaluation();
+        fillEvaluationForm();
+      }
+      evaluationDrafts.delete(draftKey(state.activeBranchId, employeeId));
       saveState();
       renderAll();
       setView("employees");
@@ -2433,20 +2515,23 @@ function setupEvents(){
     const note = event.target.closest("[data-note]");
     if(note){
       editingNoteKey = note.dataset.note;
-      if(!currentEval.occurrences[editingNoteKey]) setOccurrence(editingNoteKey, true);
-      $("noteText").value = currentEval.occurrences[editingNoteKey].note || "";
-      $("occurrenceQuantity").value = currentEval.occurrences[editingNoteKey].quantity || "";
-      $("occurrenceSeverity").value = quantitySeverity(currentEval.occurrences[editingNoteKey].quantity).label;
-      $("occurrenceStatus").value = currentEval.occurrences[editingNoteKey].status || "pending";
-      const action = currentEval.occurrences[editingNoteKey].correctiveAction || "";
+      noteDialogSession++;
+      const criterion = activeCriteria().find(item => item.id === editingNoteKey);
+      if(!criterion) return;
+      const occurrence = currentEval.occurrences[editingNoteKey] || {};
+      $("noteText").value = occurrence.note || "";
+      $("occurrenceQuantity").value = occurrence.quantity || "";
+      $("occurrenceSeverity").value = quantitySeverity(occurrence.quantity).label;
+      $("occurrenceStatus").value = occurrence.status || "pending";
+      const action = occurrence.correctiveAction || "";
       const knownActions = [...$("correctiveAction").options].map(option => option.value || option.textContent);
       $("correctiveAction").value = knownActions.includes(action) ? action : (action ? "Outro" : "");
       $("correctiveOther").value = knownActions.includes(action) ? "" : action;
       $("correctiveOtherWrap").hidden = $("correctiveAction").value !== "Outro";
       $("evidencePhoto").value = $("evidenceVideo").value = $("evidenceAudio").value = "";
       pendingEvidenceRemovals = new Set();
-      renderNoteEvidence(currentEval.occurrences[editingNoteKey]);
-      $("noteDialogTitle").textContent = currentEval.occurrences[editingNoteKey].criteriaName;
+      renderNoteEvidence(occurrence);
+      $("noteDialogTitle").textContent = criterion.name;
       $("noteDialog").showModal();
     }
     const report = event.target.closest("[data-report-id]");
@@ -2491,7 +2576,7 @@ function setupEvents(){
   });
   document.addEventListener("change", event => {
     if(event.target.matches("[data-check]")){ setOccurrence(event.target.dataset.check, event.target.checked); if(event.target.checked) event.target.closest(".criterion-row").querySelector("[data-note]")?.focus(); }
-    if(event.target.id === "evalEmployee"){ currentEval.employeeId = event.target.value; renderSelectedEmployee(); }
+    if(event.target.id === "evalEmployee") switchEvaluationEmployee(event.target);
     if(event.target.id === "historyEmployee") renderTimeline();
     if(event.target.id === "dashboardSector") renderDashboard();
     if(event.target.id === "reportEvaluation") renderSelectedReport();
@@ -2516,8 +2601,23 @@ function setupEvents(){
   });
   $("cancelNoteButton").addEventListener("click", () => $("noteDialog").close());
   $("saveEvalButton").addEventListener("click", saveEvaluation);
-  $("clearEvalButton").addEventListener("click", () => { if(confirm("Limpar avaliaÃƒÂ§ÃƒÂ£o atual?")){ currentEval = emptyEvaluation(); currentEval.employeeId = $("evalEmployee").value; fillFeedbackFields(); renderChecklist(); } });
-  $("previewImageButton").addEventListener("click", () => { const data = collectEvaluation(); drawShareArt(data); setView("reports"); });
+  $("clearEvalButton").addEventListener("click", () => {
+    if(!confirm("Limpar o preenchimento atual? A versão salva não será alterada.")) return;
+    currentEval = {...emptyEvaluation(), employeeId:currentEval.employeeId};
+    renderEmployees();
+    fillEvaluationForm();
+    renderChecklist();
+  });
+  window.addEventListener("beforeunload", event => {
+    if(!evaluationDrafts.size && !hasEvaluationDraft()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  });
+  $("previewImageButton").addEventListener("click", () => {
+    if(!employeeById(currentEval.employeeId)) return alert("Selecione um colaborador.");
+    $("draftArtDialog").showModal();
+    void drawShareArt(collectEvaluation(), 1240, 1754, $("draftArtCanvas"));
+  });
   $("weeklyReportButton").addEventListener("click", () => renderSelectedReport("weekly"));
   $("fortnightReportButton").addEventListener("click", () => renderSelectedReport("fortnight"));
   $("monthlyReportButton").addEventListener("click", () => renderSelectedReport("monthly"));
@@ -2532,8 +2632,9 @@ function setupEvents(){
   $("quickShareButton").addEventListener("click", () => { setView("reports"); renderSelectedReport(); });
   $("exportBackupButton").addEventListener("click", () => exportBackup());
   $("resetDataButton").addEventListener("click", clearPlatformData);
-  $("evalDate").addEventListener("change", () => currentEval.date = $("evalDate").value);
-  $("evalMonth").addEventListener("change", () => currentEval.month = $("evalMonth").value);
+  ["evalManager", "evalDate", "evalMonth"].forEach(id => $(id).addEventListener("input", () => {
+    currentEval.headerEdited = true;
+  }));
 }
 
 function injectSobralPolish(){
@@ -8212,9 +8313,7 @@ document.addEventListener("click", () => setTimeout(() => polish(), 0), true);
 
 function resetBranchViews(){
   currentEval = emptyEvaluation();
-  $("evalManager").value = currentEval.manager;
-  $("evalDate").value = currentEval.date;
-  $("evalMonth").value = currentEval.month;
+  fillEvaluationForm();
   $("noteDialog").close();
   fillFeedbackFields();
   clearEmployeeForm();
@@ -8236,9 +8335,23 @@ function updateBranchLabels(){
 // Seletor de filiais do modo local.
 (function branchBackupMode(){
   function applyBranch(id, branches = state.branchStore.branches){
+    const previousBranchId = state.activeBranchId;
+    if(id === previousBranchId && branches === state.branchStore.branches) return closeBranchPanel();
+    const switching = id !== previousBranchId;
+    const retainingBranch = branches.some(branch => branch.id === previousBranchId);
+    if(switching && retainingBranch && hasEvaluationDraft() &&
+      !confirm("Trocar de filial? O rascunho fica nesta aba até você voltar. Salve a avaliação antes de fechar ou recarregar.")) return;
+    if(switching && retainingBranch) rememberEvaluationDraft();
     const next = selectBranchInState({...state, selectedReportId:""}, {...state.branchStore, branches}, id);
-    if(!persistState(next)) return;
-    resetBranchViews();
+    if(!persistState(next)){
+      if(switching && retainingBranch) evaluationDrafts.delete(draftKey(previousBranchId, currentEval.employeeId));
+      return;
+    }
+    for(const key of evaluationDrafts.keys()){
+      if(!branches.some(branch => branch.id === JSON.parse(key)[0])) evaluationDrafts.delete(key);
+    }
+    if(switching) resetBranchViews();
+    else updateBranchLabels();
     closeBranchPanel();
     notify(`${state.activeBranchName} selecionada.`);
   }

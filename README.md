@@ -32,3 +32,19 @@ Use nomes fictícios e uma imagem de teste pequena. Repita o fluxo no desktop e 
 6. Tente anexar um arquivo de teste maior que 512 KB. Confira o aviso e verifique se um anexo salvo anteriormente ainda aparece.
 
 Para teste em um celular físico na mesma rede, use `python -m http.server 8080 --bind 0.0.0.0` e abra `http://<IP-do-computador>:8080` no celular, com o acesso à porta 8080 liberado na rede de teste. Use dados fictícios nesse teste. O endereço serve a interface aos dois dispositivos, e cada navegador continua com sua própria base.
+
+## Proteções no preenchimento
+
+- Abrir uma observação não altera a nota. Ao salvar a observação, a ocorrência é registrada; ao cancelar, a marcação, a nota e os anexos já existentes ficam como estavam.
+- Ao trocar de colaborador ou filial, o rascunho fica na mesma aba, separado por filial e colaborador. Isso não substitui **Salvar avaliação**. Fechar ou recarregar a página pode perder os rascunhos.
+- Ao editar uma avaliação salva, o colaborador fica bloqueado. **Limpar** encerra o preenchimento sem alterar a versão que já foi salva.
+- **Prévia da arte** abre a avaliação em andamento, identificada como rascunho, sem afetar os relatórios salvos.
+- A data e o mês iniciais usam a hora local do navegador.
+
+Com o servidor local já aberto, o teste de navegação usa uma base fictícia e isolada:
+
+```sh
+python -m pip install playwright
+python -m playwright install chromium
+python tests/evaluation_flow.py
+```
